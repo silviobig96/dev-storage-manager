@@ -3,6 +3,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import userEvent from '@testing-library/user-event';
+import { scanSnapshot } from './features/scans/scanTestFixtures';
 import {
   listWorkspaces,
   selectAndAddWorkspace,
@@ -11,6 +12,18 @@ import {
   checkWorkspace,
 } from './lib/workspaces';
 import { getAppHealth, type AppHealth } from './lib/desktop';
+import {
+  getWorkspaceScan,
+  startWorkspaceScan,
+  cancelWorkspaceScan,
+} from './lib/scans';
+
+vi.mock('./lib/scans', async (original) => ({
+  ...(await original<typeof import('./lib/scans')>()),
+  getWorkspaceScan: vi.fn(),
+  startWorkspaceScan: vi.fn(),
+  cancelWorkspaceScan: vi.fn(),
+}));
 
 vi.mock('./lib/desktop', () => ({ getAppHealth: vi.fn() }));
 vi.mock('./lib/workspaces', async (original) => ({
@@ -40,6 +53,135 @@ function deferred<T>() {
 }
 
 describe('App', () => {
+  it('freezes empty setup on unknown scan state while health and navigation remain usable', async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({
+      setupState: 'undecided',
+      workspaces: [],
+      overlaps: [],
+    });
+    vi.mocked(getWorkspaceScan).mockRejectedValue(new Error('offline'));
+    render(<App />);
+    expect(await screen.findByText(/foundation connected/i)).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Add workspace' }),
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeDisabled();
+    expect(screen.getByText(/Workspace changes are paused/)).toBeVisible();
+    const storage = screen.getByRole('region', { name: 'Storage overview' });
+    expect(within(storage).getByRole('status')).toHaveTextContent(
+      'Scan status is unavailable',
+    );
+    expect(within(storage).queryByText('No storage analysis yet')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    vi.mocked(getWorkspaceScan).mockResolvedValue({
+      epoch: 'p1-t1-g0',
+      session: null,
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(screen.getByText('No storage analysis yet')).toBeVisible();
+    expect(startWorkspaceScan).not.toHaveBeenCalled();
+    expect(cancelWorkspaceScan).not.toHaveBeenCalled();
+    expect(selectAndAddWorkspace).not.toHaveBeenCalled();
+    expect(skipWorkspaceSetup).not.toHaveBeenCalled();
+  });
+  it('keeps a lost first Start uncertain on Overview and preserves explicit replay identity', async () => {
+    vi.mocked(listWorkspaces).mockResolvedValue({
+      setupState: 'configured',
+      workspaces: [
+        {
+          id: '1',
+          displayName: 'Code',
+          selectedPath: '/fixture/Code',
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      overlaps: [],
+    });
+    vi.mocked(startWorkspaceScan).mockRejectedValueOnce(
+      new Error('lost reply'),
+    );
+    render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Quick scan' }));
+    const request = vi.mocked(startWorkspaceScan).mock.calls[0]![0];
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    const heading = screen.getByRole('heading', { level: 1, name: 'Overview' });
+    const storage = screen.getByRole('region', { name: 'Storage overview' });
+    expect(within(storage).getByRole('status')).toHaveTextContent(
+      'Scan status is unavailable',
+    );
+    expect(within(storage).queryByText('No storage analysis yet')).toBeNull();
+    expect(within(storage).queryByText(/Start an explicit scan/)).toBeNull();
+    expect(heading).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(screen.getByText(/Scan status is unavailable/)).toBeVisible();
+    expect(startWorkspaceScan).toHaveBeenCalledOnce();
+    expect(cancelWorkspaceScan).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    expect(screen.getByRole('button', { name: 'Deep scan' })).toBeDisabled();
+    vi.mocked(startWorkspaceScan).mockResolvedValueOnce(
+      scanSnapshot({ requestId: request.requestId }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Quick scan' }));
+    expect(startWorkspaceScan).toHaveBeenLastCalledWith(request);
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(
+      screen.getByText('Scan completed within the declared scope.'),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Overview' }),
+    ).toHaveFocus();
+  });
+  it('shares an explicitly started scan across views without moving navigation focus or permitting setup writes', async () => {
+    const row = {
+      id: '1',
+      displayName: 'Code',
+      selectedPath: '/fixture/one/Code',
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    vi.mocked(listWorkspaces).mockResolvedValue({
+      setupState: 'configured',
+      workspaces: [row],
+      overlaps: [],
+    });
+    const response = deferred<ReturnType<typeof scanSnapshot>>();
+    vi.mocked(startWorkspaceScan).mockReturnValue(response.promise);
+    render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Quick scan' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    const heading = screen.getByRole('heading', { level: 1, name: 'Overview' });
+    expect(heading).toHaveFocus();
+    const request = vi.mocked(startWorkspaceScan).mock.calls[0]![0];
+    await act(async () => {
+      response.resolve(scanSnapshot({ requestId: request.requestId }));
+      await response.promise;
+    });
+    expect(
+      screen.getByText('Scan completed within the declared scope.'),
+    ).toBeVisible();
+    expect(heading).toHaveFocus();
+    expect(startWorkspaceScan).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole('button', { name: 'Quick scan' }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    expect(
+      screen.getByText('Scan completed within the declared scope.'),
+    ).toBeVisible();
+    expect(startWorkspaceScan).toHaveBeenCalledOnce();
+  });
   it('keeps setup reload recovery inside its error without re-enabling uncertain mutations', async () => {
     vi.mocked(listWorkspaces)
       .mockResolvedValueOnce({
@@ -77,6 +219,11 @@ describe('App', () => {
     ).toBeVisible();
   });
   beforeEach(() => {
+    vi.mocked(getWorkspaceScan)
+      .mockReset()
+      .mockResolvedValue({ epoch: 'p1-t1-g0', session: null });
+    vi.mocked(startWorkspaceScan).mockReset();
+    vi.mocked(cancelWorkspaceScan).mockReset();
     vi.mocked(getAppHealth).mockReset().mockResolvedValue(health);
     vi.mocked(listWorkspaces).mockReset().mockResolvedValue({
       setupState: 'skipped',
@@ -89,6 +236,16 @@ describe('App', () => {
     vi.mocked(checkWorkspace).mockReset();
   });
 
+  it('owns scan recovery across navigation without starting or cancelling work', async () => {
+    const { unmount } = render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(getWorkspaceScan).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(startWorkspaceScan).not.toHaveBeenCalled();
+    expect(cancelWorkspaceScan).not.toHaveBeenCalled();
+  });
+
   it('renders the shell while health is loading', () => {
     vi.mocked(getAppHealth).mockReturnValue(new Promise(() => undefined));
     render(<App />);
@@ -96,9 +253,9 @@ describe('App', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Overview' }),
     ).toBeVisible();
-    expect(screen.getByRole('status')).toHaveTextContent(
-      /connecting to desktop foundation/i,
-    );
+    expect(screen.getByText(/connecting to desktop foundation/i)).toBeVisible();
+    expect(screen.getByText(/Checking scan status/)).toBeVisible();
+    expect(screen.queryByText('No storage analysis yet')).toBeNull();
   });
 
   it('reports the connected schema version without adding storage actions', async () => {
