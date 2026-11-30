@@ -65,9 +65,22 @@ Implement bounded quick-scan coordination, explicit deep-scan requests, cancella
 
 ## Phase 04 — Developer Storage Providers
 
-**Not started.**
+**04.1 design and plan proposed for review.** Provider implementation awaits
+review of the
+[JavaScript caches specification](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md)
+and [implementation plan](superpowers/plans/2026-11-30-phase-04-1-javascript-providers.md).
 
-Implement and validate independent macOS providers in small groups using the common contract. Begin with narrow, well-understood cache sources before higher-risk runtimes, simulators, package artifacts, or Docker data.
+Proposed macOS sequence, subject to validation of each group's artifact and
+safety boundaries:
+
+| Subphase                                       | Candidate scope                                  |
+| ---------------------------------------------- | ------------------------------------------------ |
+| 04.1 — Provider Foundation & JavaScript Caches | npm, Yarn Classic/modern and pnpm caches/stores. |
+| 04.2 — Node Runtimes                           | NVM, fnm and Volta.                              |
+| 04.3 — Apple Development                       | Xcode, DerivedData, simulators and CocoaPods.    |
+| 04.4 — Android Development                     | Gradle, Android SDK and emulators.               |
+| 04.5 — Testing Toolchains                      | Cypress and Playwright.                          |
+| 04.6 — Additional Providers                    | Homebrew, Docker and other reviewed candidates.  |
 
 ## Phase 05 — Dashboard
 
