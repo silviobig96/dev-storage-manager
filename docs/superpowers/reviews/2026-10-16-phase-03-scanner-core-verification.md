@@ -14,8 +14,9 @@ passed at `d1a0261`; current-source scan-smoke and the post-unlock scan-ui rerun
 passed after the final scoped fix. The normal bundle also passed fixture-only
 Quick/Deep, configuration restoration and process-restart checks below. The human
 confirmed the narrowly scoped 200% keyboard/path/dialog check on the earlier
-identified artifact below. Remaining real-input/accessibility and human acceptance
-remain open. Final
+identified artifact below. The [2026-11-30 follow-up](#2026-11-30-native-acceptance-follow-up)
+passed the modal, keyboard cancellation, increased contrast and reduced motion
+checks. VoiceOver remains NOT REPEATED AT HUMAN REQUEST. Final
 whole-branch review found an Overview recovery presentation defect, now fixed;
 the single scoped re-review confirmed both source corrections, with no new
 Critical/Important breakage. This is not complete native verification or
@@ -875,7 +876,7 @@ review, human acceptance and publication remained separate pending steps. The
 later normal-bundle receipt below supplies new evidence, without changing these
 historical labels.
 
-### Remaining acceptance procedures
+### Acceptance procedures recorded before the 2026-11-30 follow-up
 
 The current 200% human confirmation closes only the actions explicitly asked
 about. Keep the following scope separate from automated and historical receipts:
@@ -1058,3 +1059,69 @@ receipt does not change the tested product source `9da451c`.
 
 Task 11 and phase acceptance remain open for the explicitly retained native/input
 checks and human visual review. No PR, merge, tag, release or Phase 04 was created.
+
+## 2026-11-30 native acceptance follow-up
+
+Base `ba7f70eeb8b8528c345c097780b5161a04b0fa7d` on
+`feat/phase-03-scanner-core`. Product correction `fc0f6e0`. Used the existing
+opt-in `scan-ui` target with a
+new interactive test-only option, temporary SQLite and twelve controlled roots.
+The option enables trusted-input observation, native per-window appearance
+switching and one bounded hold on the second worker. The first Deep scan and
+the measured part of the held Deep scan use the real metadata runner. An
+isolated temporary app wrapper made the target addressable by macOS UI tooling.
+The existing default case, production registration and capabilities retain
+their prior behavior. Historical functional, native ACL, layout and 200% zoom
+receipts still apply to their recorded artifacts.
+
+| Check                               | Evidence and result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Modal focus cycle                   | PASS on the corrected WKWebView. Tab moved Cancel → Remove workspace → Cancel. Shift+Tab moved Cancel → Remove workspace → Cancel. These were trusted keyboard events with observed focus at keyup.                                                                                                                                                                                                                                                                                                                                                                                            |
+| Background, Escape and Cancel       | PASS on the corrected WKWebView. A pointer click over the Overview sidebar hit the dialog backdrop and left Workspaces and the modal active. Tab from the focused dialog returned to Cancel. Escape restored the enabled Remove workspace invoker. Enter reopened the dialog, and Enter on Cancel restored the same enabled invoker.                                                                                                                                                                                                                                                           |
+| Cancel scan via keyboard            | PASS in the isolated pre-fix session. Tab from the Workspaces heading focused Cancel scan and Space activated it. WKWebView reported trusted keydown, keyup and click. The UI displayed Cancelling, `workerActive` remained true, and Add, Enabled, Remove and Quick remained disabled during the worker's test-only 12-second hold. The service transitioned to Cancelled with `workerActive=false` before the next UI observation showed those controls enabled. The fixture DB and listing matched their original snapshot at exit 0.                                                       |
+| Increase contrast and Reduce motion | PASS in the isolated pre-fix session. Actual macOS settings each started off, were enabled with human authorization and were verified off again on restoration. Reduce transparency remained off. In native WKWebView both media queries matched. Computed focus width changed from 2 px to 3 px, separators became `#81858e` in light and `#9da2ad` in dark, and the sampled control transition and animation were `none` with scroll behavior `auto`. Inspected Overview in light and Workspaces in dark with cancellation feedback. Both media queries returned to false after restoration. |
+| VoiceOver                           | NOT REPEATED AT HUMAN REQUEST. Fresh Phase 03 announcements remain unverified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Human visual QA                     | AWAITING HUMAN REVIEW. Overview and Workspaces were shown in native light and dark at verified WK page zoom 1.0 on the corrected artifact. The four inline captures show an actual completed Deep scan with 28 bytes logical, 12,288 bytes observed allocation, three measured files and 37 traversal checks. The live isolated window was offered for inspection.                                                                                                                                                                                                                             |
+
+Before the fix, native Tab from the last action sent focus to `BODY`, and
+Shift+Tab could reach the dialog container and then `BODY`. The background
+controls remained inert, but users lost the focused action at the wrap boundary.
+The fix handles Tab at the enabled button boundaries inside the existing
+native modal. It leaves normal traversal between controls and the existing
+Escape, cancellation and focus restoration behavior in place. The focused
+regression failed on reverse wrapping before the change and passed after it.
+The product change is limited to the removal dialog. Cancellation and
+preference handling do not depend on the changed dialog handler.
+
+### Follow-up verification and reproduction
+
+- `npm run test:run -- src/views/WorkspacesView.test.tsx -t 'wraps Tab'` gave
+  the expected RED assertion before the fix. The whole Workspaces view file
+  then passed 37 tests.
+- `npm run test:run` passed 183 tests across 15 files.
+- `npm run lint`, `npm run build` (TypeScript and Vite),
+  `cargo fmt --all --check`, `npm run format:check` and `git diff --check` passed.
+- Focused native build after the frontend change:
+  `CARGO_TARGET_DIR=target/native-acceptance cargo test -p dev-storage-manager --test native_acceptance --features native-acceptance,tauri/custom-protocol --locked --no-run`.
+  The corrected fixture executable SHA256 was
+  `7bb82a98f74bcf883d09eb8219945c752e80a70e97f426044e8d1c4576d86989`.
+  The Rust workspace suites and the distribution bundles were not rebuilt.
+
+For interactive reproduction, run the isolated target with
+`-- --case scan-ui --interactive-acceptance` in a graphical macOS session.
+In Workspaces, start Deep once for a real completed result. F6 switches the
+fixture window appearance and F8 ends the test after the worker is inactive,
+with an original fixture DB comparison. For the cancellation check start Deep
+a second time, navigate to Workspaces, Tab to Cancel scan and press Space.
+The target prints trusted input and samples both the backend and rendered
+controls. Only the second worker is held after measurements. The interactive
+window expires after 15 minutes.
+
+### Technical debt follow-ups
+
+- **Bound `retiredEpochs` before the Phase 09 monitor.** Tracking currently
+  retains a string per accepted session. Resolve its lifetime growth before
+  recurring scans. Preserve stale-response rejection and cover delayed or
+  out-of-order replies and long sessions in the regression checks.
+- **Extract native scanner fixtures.** Move the large test fixture module out
+  of the macOS scanner implementation file as a maintenance-only change.

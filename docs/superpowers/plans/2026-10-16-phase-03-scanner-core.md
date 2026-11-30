@@ -621,14 +621,16 @@ produces evidence indexed by tested commit/artifact and gate, not new product AP
       Identify hashes/commits/artifact type; test target is not normal bundle QA.
       Record controlled fixture entry counts, mode, measured duration and actual
       termination reason; do not extrapolate real-repository performance.
-- [ ] Run native exact-size/light-dark/zoom cases for both views and new controls,
+- [x] Run native exact-size/light-dark/zoom cases for both views and new controls,
       max window, full long paths, empty/partial/stopping/complete and dialog access.
       Include the empty Workspaces state at all three exact sizes/appearances,
       not only Overview empty and populated Workspaces from Task 1.
-      Check keyboard, focus, reader announcements, contrast/reduced motion with
+      Check keyboard, focus, contrast and reduced motion with
       explicit permission for any global change. Record native vs browser vs
       tests vs human; no screenshot pixel inference. Restore native test controls.
       Close P02 layout/zoom only if their full criteria pass, before accepting UI.
+- [ ] Fresh Phase 03 VoiceOver announcements: NOT REPEATED AT HUMAN REQUEST.
+      Retain this check as unverified.
 - [x] Inspect whole diff from `04018df`: no contents/user-file writes, recursive
       paths outside descriptor scope, networking in product, providers, history,
       new generic grants, stack upgrades or local inventories. Recheck normal
@@ -661,12 +663,17 @@ P02 tracked geometry/zoom/ACL obligations have new resolution evidence.
 The human confirmed current native 200% keyboard access to Quick/Deep and row
 actions, full-path scrolling and Escape/Cancel with usable focus return; the
 held case exited 0 and restored native zoom 1.0. This is not a full modal-input
-or visual approval. Remaining native input/accessibility and explicit Phase 03
-human visual approval keep the corresponding boxes unchecked. Evidence was
+or visual approval. Evidence was
 committed and the authorized feature branch published through `14dc6c2`, with
 remote HEAD equality and a clean checkout verified. Publication is not acceptance.
-VoiceOver is NOT REPEATED AT HUMAN REQUEST, not PASS; contrast/motion changes
-are unauthorized/unperformed. No Phase 02 acceptance exception is inherited.
+The [2026-11-30 native acceptance follow-up](../reviews/2026-10-16-phase-03-scanner-core-verification.md#2026-11-30-native-acceptance-follow-up)
+records the modal focus fix and actual Tab, Shift+Tab, Escape and Cancel checks,
+keyboard cancellation with an active worker, and contrast/motion verification
+with exact restoration. Four native captures at 100% are available in the
+review conversation. VoiceOver remains NOT REPEATED AT HUMAN REQUEST.
+HUMAN VISUAL QA: AWAITING HUMAN REVIEW. The
+[technical debt follow-ups](../reviews/2026-10-16-phase-03-scanner-core-verification.md#technical-debt-follow-ups)
+remain open.
 
 ## Design-run evidence and self-review
 

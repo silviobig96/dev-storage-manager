@@ -13,14 +13,16 @@ pub(super) struct UiRunner {
     calls: AtomicUsize,
     released: Mutex<bool>,
     changed: Condvar,
+    interactive: bool,
 }
 impl UiRunner {
-    pub fn new() -> Self {
+    pub fn new(interactive: bool) -> Self {
         Self {
             real: MetadataScanRunner::new(MacOsAdapter.scan_filesystem()),
             calls: AtomicUsize::new(0),
             released: Mutex::new(false),
             changed: Condvar::new(),
+            interactive,
         }
     }
     fn release(&self) {
@@ -37,6 +39,18 @@ impl ScanRunner for UiRunner {
         publish: &mut dyn FnMut(ScanProgress),
     ) -> ScanReport {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.interactive {
+            let report = self.real.run(roots, mode, control, publish);
+            if call == 1 {
+                // Keep the test worker alive through cancellation, then hold it
+                // long enough to observe the gate before service finalization.
+                while control.checkpoint().is_ok() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_secs(12));
+            }
+            return report;
+        }
         let mut report = self.real.run(
             roots,
             if call == 2 { ScanMode::Deep } else { mode },
@@ -110,6 +124,9 @@ pub(super) async fn run(fixture: &Fixture) -> QaResult<Value> {
     main.window().show().map_err(transport)?;
     main.window().set_focus().map_err(transport)?;
     ready(&main).await?;
+    if fixture.ui_runner.as_ref().unwrap().interactive {
+        return super::interaction::run(fixture, &main).await;
+    }
     let snapshot_rendering = std::env::args().any(|arg| arg == "--snapshot-rendering");
     eprintln!("FOREGROUND READY pid={}", std::process::id());
     if !snapshot_rendering {

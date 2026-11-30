@@ -1,5 +1,6 @@
 mod acl;
 mod geometry;
+mod interaction;
 mod scan_smoke;
 mod scan_ui;
 mod scanner;
@@ -119,7 +120,11 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     let database = Database::open(&database_path).map_err(transport)?;
     let runner =
         matches!(case, NativeCase::ScannerAcl).then(|| Arc::new(scanner::CountedRunner::default()));
-    let ui_runner = matches!(case, NativeCase::ScanUi).then(|| Arc::new(scan_ui::UiRunner::new()));
+    let ui_runner = matches!(case, NativeCase::ScanUi).then(|| {
+        Arc::new(scan_ui::UiRunner::new(
+            std::env::args().any(|arg| arg == "--interactive-acceptance"),
+        ))
+    });
     let service = Arc::new(match &runner {
         Some(runner) => {
             ApplicationService::new_with_scan_runner(MacOsAdapter, database, runner.clone())
