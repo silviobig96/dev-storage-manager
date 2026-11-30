@@ -45,20 +45,21 @@ Implement optional user-selected workspace configuration for zero, one, or many 
 
 ## Phase 03 — Read-only Scanner Core
 
-**Implementation present; acceptance pending.** See the
+**Accepted for development on 2026-11-30.** FUNCTIONAL QA: PASS from recorded
+evidence. HUMAN VISUAL QA: PASS by explicit human approval.
+RELEASE ACCEPTANCE: NOT GRANTED. See the
 [scanner specification](superpowers/specs/2026-10-16-phase-03-scanner-core-design.md)
-and [11-task plan](superpowers/plans/2026-10-16-phase-03-scanner-core.md).
+and [human acceptance decision](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#human-acceptance-decision).
 The implementation measures explicit enabled roots using bounded metadata-only
 traversal, memory-only sessions and minimal existing-view controls, without
 providers or history. Its isolated native verification checkpoint resolved
 [P02-NATIVE-ACL](superpowers/reviews/2026-10-16-phase-02-workspaces-verification.md#p02-native-acl)
 before real scanner integration and proved native denial for all four new
-commands. Automated gates and the five native test cases pass at the source
-identified in the [verification record](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md).
-P02 tracked obligations now have fresh resolution evidence, but current native
-input/accessibility, safe normal-bundle scan and HUMAN VISUAL QA remain separate
-open acceptance work. Phase 02's limited acceptance is not extended to Phase 03.
-No release acceptance is granted.
+commands. P02-NATIVE-LAYOUT and P02-NATIVE-ZOOM are also resolved, as recorded
+with the inherited ACL in the
+[verification record](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#inherited-native-obligations).
+[P03-VOICEOVER](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
+is DEFERRED WITH HUMAN APPROVAL until Phase 05 acceptance.
 
 Implement bounded quick-scan coordination, explicit deep-scan requests, cancellation, progress, size accounting, diagnostics, and synthetic-filesystem tests. Establish protected policy enforcement before scanning real provider locations.
 
@@ -69,6 +70,9 @@ Implement bounded quick-scan coordination, explicit deep-scan requests, cancella
 Implement and validate independent macOS providers in small groups using the common contract. Begin with narrow, well-understood cache sources before higher-risk runtimes, simulators, package artifacts, or Docker data.
 
 ## Phase 05 — Dashboard
+
+Resolve [P03-VOICEOVER](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
+with fresh native verification before accepting this phase.
 
 Present category, workspace, project, size, classification, explanation, warnings, and reclaimable estimates. Clearly distinguish measured size from estimates and partial scans from complete scans.
 
@@ -85,6 +89,10 @@ Detect project ecosystems and generated artifacts inside configured workspaces. 
 Persist versioned local snapshots and show today, seven-day, and thirty-day change. Define retention and path minimization before storing longitudinal data.
 
 ## Phase 09 — Background Monitor / Notifications
+
+Before implementing the monitor, bound `retiredEpochs` while preserving
+stale-response rejection. See the
+[Phase 03 technical debt follow-ups](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#technical-debt-follow-ups).
 
 Add lightweight `Off`, `Daily`, and `Weekly` quick-scan scheduling plus configurable local thresholds. The monitor can scan, compare, record, estimate, and notify, but has no cleanup capability.
 

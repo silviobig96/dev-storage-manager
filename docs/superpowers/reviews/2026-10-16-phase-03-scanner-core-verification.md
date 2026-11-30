@@ -7,6 +7,17 @@ Implementation starts from reviewed design commit
 
 ## Current state
 
+- **FUNCTIONAL QA: PASS** based on the recorded product evidence.
+- **HUMAN VISUAL QA: PASS** by explicit human approval on 2026-11-30.
+- **PHASE 03 ACCEPTANCE: ACCEPTED FOR DEVELOPMENT.**
+- **RELEASE ACCEPTANCE: NOT GRANTED.**
+
+See the [human acceptance decision](#human-acceptance-decision) and the open
+[P03-VOICEOVER](#p03-voiceover) check. P02-NATIVE-ACL, P02-NATIVE-LAYOUT and
+P02-NATIVE-ZOOM remain resolved. Phase 04 has yet to start.
+
+## Evidence summary before human approval
+
 Tasks 1–10 and scoped fixes are implemented/reviewed. Task 11's source/helpers
 also passed independent review. Consolidated automated FUNCTIONAL QA: PASS at
 `9da451c` (182 frontend / 132 Rust tests). All five default native test cases
@@ -31,12 +42,12 @@ workspace scan, release or Phase 04 feature is authorized.
 
 ## Checkpoints
 
-| Checkpoint                           | Tasks | Status                                       |
-| ------------------------------------ | ----- | -------------------------------------------- |
-| Isolated native verification         | 1     | Implemented; reviewed receipts below         |
-| Contracts, policy and fixture engine | 2–5   | Tasks 2–5 implemented and reviewed           |
-| Gated application/IPC/minimal UI     | 6–10  | Tasks 6–10 implemented and reviewed          |
-| Functional/native/human acceptance   | 11    | Automated/native cases pass; acceptance open |
+| Checkpoint                           | Tasks | Status                                           |
+| ------------------------------------ | ----- | ------------------------------------------------ |
+| Isolated native verification         | 1     | Implemented; reviewed receipts below             |
+| Contracts, policy and fixture engine | 2–5   | Tasks 2–5 implemented and reviewed               |
+| Gated application/IPC/minimal UI     | 6–10  | Tasks 6–10 implemented and reviewed              |
+| Functional/native/human acceptance   | 11    | Accepted for development; P03-VOICEOVER deferred |
 
 ## Inherited native obligations
 
@@ -1057,8 +1068,9 @@ same full hash as local HEAD; `git status --short --branch` was clean. This
 receipt identifies the first verified publication; the subsequent documentation
 receipt does not change the tested product source `9da451c`.
 
-Task 11 and phase acceptance remain open for the explicitly retained native/input
-checks and human visual review. No PR, merge, tag, release or Phase 04 was created.
+At this publication, Task 11 and phase acceptance remained open for the retained
+native/input checks and human visual review. No PR, merge, tag, release or Phase
+04 was created.
 
 ## 2026-11-30 native acceptance follow-up
 
@@ -1116,6 +1128,32 @@ a second time, navigate to Workspaces, Tab to Cancel scan and press Space.
 The target prints trusted input and samples both the backend and rendered
 controls. Only the second worker is held after measurements. The interactive
 window expires after 15 minutes.
+
+## Human acceptance decision
+
+On **2026-11-30**, the human responded **“aprobado sigamos”**, explicitly
+approving the Phase 03 interface, deferring fresh VoiceOver verification to
+Phase 05, and authorizing continuation of the roadmap. Phase 03 is accepted
+for development. Release acceptance remains ungranted. Phase 04 has yet to start.
+
+Functional QA relies on the evidence above, including the focused post-fix
+native verification and the frontend regression suite. The Rust workspace
+suites and distribution bundles were not rerun or rebuilt after the final
+frontend-only correction. This decision records approval without any new
+product test run. The three inherited Phase 02 native obligations remain
+resolved on their existing evidence.
+
+### P03-VOICEOVER
+
+- **Status:** DEFERRED WITH HUMAN APPROVAL.
+- **Scope:** Fresh native VoiceOver verification of the Phase 03 scanner
+  controls, scan state announcements and results. The earlier Phase 02 evidence
+  covers the earlier UI.
+- **Deadline:** Resolve before accepting Phase 05 — Dashboard. Record fresh
+  results in the Phase 05 verification evidence.
+
+The native follow-up above recorded NOT REPEATED AT HUMAN REQUEST. This check
+remains unverified.
 
 ### Technical debt follow-ups
 

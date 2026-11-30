@@ -18,10 +18,10 @@ App-level React controller expose a minimal existing-view integration.
 TypeScript 6/Vite 8/Vitest 5. Do not upgrade packages, Node 22 or toolchain.
 
 **Spec:** [Phase 03 design](../specs/2026-10-16-phase-03-scanner-core-design.md).
-**Status:** Approved for implementation with the 2026-10-16 assignment's narrow
-clarifications. Checkboxes record actual execution, not approval. Base `04018df`
-on `feat/phase-03-scanner-core`. Phase 02 human visual approval is already granted;
-its three native checks remain open until new sufficient evidence closes them.
+**Status:** Accepted for development on 2026-11-30. Base `04018df` on
+`feat/phase-03-scanner-core`. The three inherited Phase 02 native obligations
+were resolved during implementation. See the
+[human acceptance decision](../reviews/2026-10-16-phase-03-scanner-core-verification.md#human-acceptance-decision).
 
 ## Global constraints
 
@@ -629,31 +629,31 @@ produces evidence indexed by tested commit/artifact and gate, not new product AP
       explicit permission for any global change. Record native vs browser vs
       tests vs human; no screenshot pixel inference. Restore native test controls.
       Close P02 layout/zoom only if their full criteria pass, before accepting UI.
-- [ ] Fresh Phase 03 VoiceOver announcements: NOT REPEATED AT HUMAN REQUEST.
-      Retain this check as unverified.
+- [ ] [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover):
+      DEFERRED WITH HUMAN APPROVAL. The native follow-up recorded NOT REPEATED AT
+      HUMAN REQUEST. Resolve before accepting Phase 05 — Dashboard.
 - [x] Inspect whole diff from `04018df`: no contents/user-file writes, recursive
       paths outside descriptor scope, networking in product, providers, history,
       new generic grants, stack upgrades or local inventories. Recheck normal
       app/DMG exclusion of harness even with opt-in feature/all-features main
       compilation. Sentinel bytes remain intact. Confirm schema/identifier stay.
-- [ ] Request human inspection of **new Phase 03 UI**, not another approval of
-      Workspaces. Without it record HUMAN VISUAL QA: AWAITING HUMAN REVIEW.
-      No inherited temporary exception automatically extends to Phase 03; do not
-      accept this UI phase with P02 layout/zoom unresolved. Record blockers honestly.
+- [x] Obtain explicit human approval of the new Phase 03 UI.
+      HUMAN VISUAL QA: PASS on 2026-11-30. P02 layout and zoom were already resolved.
 - [x] Commit scoped evidence `docs: record scanner core verification`; publish
       only if the current execution task authorizes this feature branch, verify
       remote HEAD and clean checkout. No automatic PR/merge/release.
 
-**Exit:** Evidence-backed Phase 03 handoff, not a release; unresolved gates remain
-open. No later provider/dashboard/cleanup feature is executed by this plan.
+**Exit:** PHASE 03 ACCEPTANCE: ACCEPTED FOR DEVELOPMENT.
+FUNCTIONAL QA: PASS from recorded evidence. RELEASE ACCEPTANCE: NOT GRANTED.
+P03-VOICEOVER remains open with its Phase 05 deadline. Phase 04 has yet to start.
 
 Execution receipt at `d1a0261`: automated gates pass (179 frontend/130 Rust),
 all five default native cases pass after unlock, and normal/all-feature app/DMG
 exclusion is inspected. Independent helper/source review approved its implemented
 scope; final whole-branch review found a recovery presentation defect corrected
 and independently re-reviewed in `9da451c`, alongside errno exhaustion diagnosis.
-Current gates pass with 182 frontend / 132 Rust tests, app/DMG and all-features
-compilation. Current scan-smoke and scan-ui passed; the latter was retried once
+At `9da451c`, 182 frontend / 132 Rust tests, app/DMG and all-features compilation
+passed. Scan-smoke and scan-ui passed at that point; the latter was retried once
 only after new manual unlock evidence. The normal bundle passed explicit-ID
 fixture-only Quick/Deep, original configuration restoration and process restart.
 The small retiredEpochs growth remains explicitly deferred, not fixed.
@@ -670,8 +670,9 @@ The [2026-11-30 native acceptance follow-up](../reviews/2026-10-16-phase-03-scan
 records the modal focus fix and actual Tab, Shift+Tab, Escape and Cancel checks,
 keyboard cancellation with an active worker, and contrast/motion verification
 with exact restoration. Four native captures at 100% are available in the
-review conversation. VoiceOver remains NOT REPEATED AT HUMAN REQUEST.
-HUMAN VISUAL QA: AWAITING HUMAN REVIEW. The
+review conversation. The frontend suite passed 183 tests after the modal focus
+fix. The Rust workspace suites and distribution bundles were not rerun or
+rebuilt after that frontend-only correction. The
 [technical debt follow-ups](../reviews/2026-10-16-phase-03-scanner-core-verification.md#technical-debt-follow-ups)
 remain open.
 

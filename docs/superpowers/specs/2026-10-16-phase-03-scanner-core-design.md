@@ -1,9 +1,9 @@
 # Phase 03 — Read-only Scanner Core Design
 
-**Status:** Approved for implementation on 2026-10-16 with the review
-clarifications below. Approval is authority to implement, not functional/native
-evidence or acceptance of the new UI. The implementation record tracks actual
-progress and remaining gates.
+**Status:** Accepted for development on 2026-11-30 by
+[explicit human approval](../reviews/2026-10-16-phase-03-scanner-core-verification.md#human-acceptance-decision).
+Implementation was approved on 2026-10-16 with the review clarifications below.
+Release acceptance remains ungranted.
 **Date:** 2026-10-16. **Base:** `04018df8d152268cebd2f62aa554ddfa49c30d7a`
 (merged Phase 02). **Branch:** `feat/phase-03-scanner-core`.
 **Plan:** [Implementation and verification plan](../plans/2026-10-16-phase-03-scanner-core.md).
@@ -48,11 +48,11 @@ The chosen adapter does not use recursive path-based `read_dir` as its boundary.
 
 ## Inherited native verification gates
 
-At design approval all were **OPEN — DEFERRED WITH HUMAN APPROVAL**. New
+At design approval all were **OPEN — DEFERRED WITH HUMAN APPROVAL**. The
 [Task 1 evidence](../reviews/2026-10-16-phase-03-scanner-core-verification.md#checkpoint-1--native-acceptance-target)
-resolves inherited ACL and zoom; layout remains open for empty Workspaces/current
-UI before acceptance. Historical measurements below remain unchanged; no native
-PASS was granted by the documentary run itself. The binding limits are:
+resolved inherited ACL and zoom. Task 11 resolved layout for empty Workspaces
+and the current UI. The [verification record](../reviews/2026-10-16-phase-03-scanner-core-verification.md#inherited-native-obligations)
+tracks all three resolutions. The binding limits were:
 
 - [P02-NATIVE-ACL](../reviews/2026-10-16-phase-02-workspaces-verification.md#p02-native-acl):
   resolve before integrating the real scanner. The first implementation checkpoint
@@ -621,6 +621,13 @@ human considers the previous check sufficient for this iteration. Record the
 new check as NOT REPEATED AT HUMAN REQUEST, not a fresh Phase 03 PASS. This does
 not waive other native/input checks, authorize global contrast/motion changes,
 grant visual acceptance of the new UI or establish a general future-phase waiver.
+
+The 2026-11-30 acceptance records **FUNCTIONAL QA: PASS** from the documented
+evidence and **HUMAN VISUAL QA: PASS** by explicit human approval. The human
+approved deferring [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover).
+It remains **DEFERRED WITH HUMAN APPROVAL** and must be resolved before accepting
+Phase 05 — Dashboard. Fresh native verification must cover the scanner controls
+and announcements. Phase 02 VoiceOver results apply to the earlier UI.
 
 ## Exclusions
 
