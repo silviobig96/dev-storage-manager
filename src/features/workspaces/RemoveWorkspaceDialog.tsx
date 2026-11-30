@@ -43,6 +43,20 @@ export function RemoveWorkspaceDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       aria-busy={busy}
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab') return;
+        const modal = event.currentTarget;
+        const buttons =
+          modal.querySelectorAll<HTMLButtonElement>('button:enabled');
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        const boundary = event.shiftKey ? first : last;
+        const active = modal.ownerDocument.activeElement;
+        // WebKit can move focus to the document at either modal boundary.
+        if (active !== boundary && active !== modal) return;
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onCancel();

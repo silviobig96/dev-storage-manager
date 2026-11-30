@@ -609,6 +609,22 @@ describe('Workspaces view', () => {
     expect(screen.getByText(first.selectedPath)).toBeVisible();
   });
 
+  it('wraps Tab at both modal boundaries before WebKit can focus the document', async () => {
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole('button', { name: action('Remove workspace') }),
+    );
+    const modal = within(screen.getByRole('dialog'));
+    const cancel = modal.getByRole('button', { name: 'Cancel' });
+    const remove = modal.getByRole('button', { name: 'Remove workspace' });
+
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true });
+    expect(remove).toHaveFocus();
+    fireEvent.keyDown(remove, { key: 'Tab' });
+    expect(cancel).toHaveFocus();
+  });
+
   it('restores Cancel focus only after the modal has left the document', async () => {
     render(<Harness />);
     const invoker = await screen.findByRole('button', {
