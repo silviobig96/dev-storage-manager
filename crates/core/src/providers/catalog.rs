@@ -1,4 +1,7 @@
-use super::{ArtifactKind, ProviderCategory, ProviderEvidence, ProviderId, ProviderRootId};
+use super::{
+    ArtifactKind, ProviderCategory, ProviderEvidence, ProviderId, ProviderRootId, RuntimeLayout,
+    RuntimeManager,
+};
 use crate::{scanner::ScanMode, Platform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,5 +88,41 @@ pub const fn catalog() -> &'static [ProviderSpec; 5] {
 impl ProviderRootId {
     pub const fn specification(self) -> &'static ProviderSpec {
         &CATALOG[self as usize]
+    }
+}
+
+impl RuntimeLayout {
+    pub const fn manager(self) -> RuntimeManager {
+        match self {
+            Self::NvmDefault => RuntimeManager::Nvm,
+            Self::FnmXdgDefault | Self::FnmLegacyHome | Self::FnmAppleData => RuntimeManager::Fnm,
+            Self::VoltaDefault => RuntimeManager::Volta,
+        }
+    }
+
+    /// Fixed discovery-only directory, relative to the resolved account home.
+    pub const fn version_parent(self) -> &'static [&'static str] {
+        match self {
+            Self::NvmDefault => &[".nvm", "versions", "node"],
+            Self::FnmXdgDefault => &[".local", "share", "fnm", "node-versions"],
+            Self::FnmLegacyHome => &[".fnm", "node-versions"],
+            Self::FnmAppleData => &["Library", "Application Support", "fnm", "node-versions"],
+            Self::VoltaDefault => &[".volta", "tools", "image", "node"],
+        }
+    }
+
+    /// Fixed components after a version name and before the measurement root.
+    pub const fn root_suffix(self) -> &'static [&'static str] {
+        match self.manager() {
+            RuntimeManager::Fnm => &["installation"],
+            _ => &[],
+        }
+    }
+
+    pub(super) const fn version_prefix(self) -> &'static str {
+        match self {
+            Self::VoltaDefault => "",
+            _ => "v",
+        }
     }
 }

@@ -261,8 +261,12 @@ fn initial(
                 covered_by_workspace_ids: vec![],
             })
             .collect(),
-        developer_tools: matches!(request, ScanIntent::DeveloperTools(_))
-            .then(DeveloperToolsResult::pending),
+        scope: match request {
+            ScanIntent::Workspace(_) => ScanSnapshotScope::Workspaces,
+            ScanIntent::DeveloperTools(_) => {
+                ScanSnapshotScope::JavaScriptCaches(Box::new(DeveloperToolsResult::pending()))
+            }
+        },
         metrics: empty_metrics(),
         coverage: Coverage::Unavailable,
         protection: measurement_protection(),
@@ -283,7 +287,7 @@ fn incomplete(snapshot: &mut ScanSnapshot, cancelled: bool) {
         snapshot.coverage = Coverage::Partial;
     }
     partial_metrics(&mut snapshot.metrics);
-    if let Some(tools) = &mut snapshot.developer_tools {
+    if let ScanSnapshotScope::JavaScriptCaches(tools) = &mut snapshot.scope {
         if snapshot.metrics.allocation_measured_files.0 == 0 {
             snapshot.metrics.allocated_coverage = Coverage::Unavailable;
             snapshot.metrics.observed_allocated_bytes = None;
@@ -390,8 +394,10 @@ fn replace_progress(
     tools: Option<DeveloperToolsResult>,
 ) -> bool {
     let limits = ScanLimits::for_mode(candidate.mode);
-    if tools.is_some() != candidate.developer_tools.is_some()
-        || progress.workspaces.len() != candidate.workspaces.len()
+    if !matches!(
+        (&candidate.scope, &tools),
+        (ScanSnapshotScope::Workspaces, None) | (ScanSnapshotScope::JavaScriptCaches(_), Some(_))
+    ) || progress.workspaces.len() != candidate.workspaces.len()
         || progress
             .workspaces
             .iter()
@@ -405,7 +411,11 @@ fn replace_progress(
     {
         return false;
     }
-    candidate.developer_tools = tools;
+    if let (ScanSnapshotScope::JavaScriptCaches(current), Some(tools)) =
+        (&mut candidate.scope, tools)
+    {
+        **current = tools;
+    }
     candidate.workspaces = progress.workspaces;
     candidate.metrics = progress.metrics;
     candidate.coverage = progress.coverage;
@@ -438,8 +448,7 @@ fn publish(
     let valid = replace_progress(&mut candidate, progress, tools);
     if candidate.workspaces.iter().any(|r| r.metrics.is_some())
         || candidate
-            .developer_tools
-            .as_ref()
+            .developer_tools()
             .is_some_and(|tools| tools.variants().iter().any(|r| r.metrics().is_some()))
     {
         candidate.state = ScanState::Running;

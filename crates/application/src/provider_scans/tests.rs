@@ -424,7 +424,7 @@ fn receipt(
         failure: report.failure.clone(),
         entry_attempts: report.progress.entry_attempts,
         workspaces: vec![],
-        developer_tools: Some(rows.clone()),
+        scope: ScanSnapshotScope::JavaScriptCaches(Box::new(rows.clone())),
         metrics: report.progress.metrics.clone(),
         coverage: report.progress.coverage,
         protection: measurement_protection(),

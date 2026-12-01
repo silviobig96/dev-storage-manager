@@ -1,6 +1,14 @@
 use crate::scanner::{Coverage, SafetyLevel, ScanMetrics};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderScanGroup {
+    #[serde(rename = "javascript_caches")]
+    JavaScriptCaches,
+    NodeRuntimes,
+}
+
 /// Discriminants follow the fixed probing and first-owner accounting order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +33,7 @@ pub enum ProviderId {
 pub enum ArtifactKind {
     PackageCache,
     PackageStore,
+    NodeRuntimeDirectory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

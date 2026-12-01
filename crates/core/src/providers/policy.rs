@@ -39,6 +39,11 @@ const PROTECTED: ProviderProtection = ProviderProtection {
     reclaimability: Reclaimability::Unknown,
 };
 
+pub(super) const RUNTIME_PROTECTION: ProviderProtection = ProviderProtection {
+    policy_version: "node-runtime-observation-v1",
+    ..PROTECTED
+};
+
 /// Transport values can only be constructed by the core observation policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,7 +171,11 @@ pub fn validate_provider_observation(observation: &ProviderObservation) -> Provi
     result
 }
 
-fn consistent_metrics(metrics: &ScanMetrics, coverage: Coverage, covering_roots: u64) -> bool {
+pub(super) fn consistent_metrics(
+    metrics: &ScanMetrics,
+    coverage: Coverage,
+    covering_roots: u64,
+) -> bool {
     use Coverage::*;
 
     let files = metrics.unique_files.0;

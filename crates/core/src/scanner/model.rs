@@ -1,8 +1,8 @@
 use super::MeasurementProtection;
 use super::SafetyLevel;
 use crate::providers::{
-    catalog, validate_provider_observation, ProviderMarker, ProviderObservation, ProviderOutcome,
-    ProviderResult, ProviderRootId,
+    catalog, validate_provider_observation, NodeRuntimesResult, ProviderMarker,
+    ProviderObservation, ProviderOutcome, ProviderResult, ProviderRootId, ProviderScanGroup,
 };
 use crate::workspaces::{StoredWorkspace, WorkspaceId};
 use serde::ser::SerializeStruct;
@@ -390,6 +390,51 @@ pub struct DeveloperToolsScanRequest {
     pub mode: ScanMode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderScanRequest {
+    pub request_id: ScanRequestId,
+    pub expected_epoch: ScanEpoch,
+    pub mode: ScanMode,
+    pub group: ProviderScanGroup,
+}
+
+impl<'de> Deserialize<'de> for ProviderScanRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+        use std::fmt;
+
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "ProviderScanRequest",
+            rename_all = "camelCase",
+            deny_unknown_fields
+        )]
+        struct RequestFields {
+            request_id: ScanRequestId,
+            expected_epoch: ScanEpoch,
+            mode: ScanMode,
+            group: ProviderScanGroup,
+        }
+
+        struct RequestObject;
+        impl<'de> Visitor<'de> for RequestObject {
+            type Value = ProviderScanRequest;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a provider scan request object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                RequestFields::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+
+        // Derived struct deserialization also accepts positional sequences.
+        deserializer.deserialize_map(RequestObject)
+    }
+}
+
 /// Each slot belongs to its catalog variant, even before any probes finish.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeveloperToolsResult {
@@ -505,8 +550,14 @@ pub struct WorkspaceScanResult {
     pub covered_by_workspace_ids: Vec<WorkspaceId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanSnapshotScope {
+    Workspaces,
+    JavaScriptCaches(Box<DeveloperToolsResult>),
+    NodeRuntimes(Box<NodeRuntimesResult>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanSnapshot {
     pub session_id: ScanSessionId,
     pub request_id: ScanRequestId,
@@ -524,12 +575,67 @@ pub struct ScanSnapshot {
     /// Issued cursor next_entry calls, including EOF/failure; not measured objects.
     pub entry_attempts: DecimalQuantity,
     pub workspaces: Vec<WorkspaceScanResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub developer_tools: Option<DeveloperToolsResult>,
+    pub scope: ScanSnapshotScope,
     pub metrics: ScanMetrics,
     pub coverage: Coverage,
     pub protection: MeasurementProtection,
     pub diagnostics: Vec<ScanDiagnostic>,
+}
+
+impl ScanSnapshot {
+    pub fn developer_tools(&self) -> Option<&DeveloperToolsResult> {
+        match &self.scope {
+            ScanSnapshotScope::JavaScriptCaches(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    pub fn node_runtimes(&self) -> Option<&NodeRuntimesResult> {
+        match &self.scope {
+            ScanSnapshotScope::NodeRuntimes(result) => Some(result),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for ScanSnapshot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let provider_scope = !matches!(self.scope, ScanSnapshotScope::Workspaces);
+        if provider_scope && !self.workspaces.is_empty() {
+            return Err(serde::ser::Error::custom(
+                "Provider scan snapshots cannot contain workspace rows.",
+            ));
+        }
+        let mut value =
+            serializer.serialize_struct("ScanSnapshot", 17 + usize::from(provider_scope))?;
+        value.serialize_field("sessionId", &self.session_id)?;
+        value.serialize_field("requestId", &self.request_id)?;
+        value.serialize_field("epoch", &self.epoch)?;
+        value.serialize_field("mode", &self.mode)?;
+        value.serialize_field("state", &self.state)?;
+        value.serialize_field("revision", &self.revision)?;
+        value.serialize_field("startedAt", &self.started_at)?;
+        value.serialize_field("finishedAt", &self.finished_at)?;
+        value.serialize_field("workerActive", &self.worker_active)?;
+        value.serialize_field("stopReason", &self.stop_reason)?;
+        value.serialize_field("failure", &self.failure)?;
+        value.serialize_field("entryAttempts", &self.entry_attempts)?;
+        value.serialize_field("workspaces", &self.workspaces)?;
+        match &self.scope {
+            ScanSnapshotScope::Workspaces => {}
+            ScanSnapshotScope::JavaScriptCaches(result) => {
+                value.serialize_field("developerTools", result)?
+            }
+            ScanSnapshotScope::NodeRuntimes(result) => {
+                value.serialize_field("nodeRuntimes", result)?
+            }
+        }
+        value.serialize_field("metrics", &self.metrics)?;
+        value.serialize_field("coverage", &self.coverage)?;
+        value.serialize_field("protection", &self.protection)?;
+        value.serialize_field("diagnostics", &self.diagnostics)?;
+        value.end()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1214,7 +1320,7 @@ mod tests {
             coverage: serde_json::from_value(json["coverage"].clone()).unwrap(),
             diagnostics: serde_json::from_value(json["diagnostics"].clone()).unwrap(),
             protection: super::super::measurement_protection(),
-            developer_tools: None,
+            scope: ScanSnapshotScope::Workspaces,
         };
         assert_eq!(serde_json::to_value(&snapshot).unwrap(), json);
         snapshot.metrics.observed_allocated_bytes = Some(DecimalQuantity(0));

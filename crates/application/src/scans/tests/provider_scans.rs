@@ -159,8 +159,7 @@ fn scan_provider_shared_session_and_replay() {
     let start = service.start_developer_tools_scan(req.clone()).unwrap();
     assert_rows(&start);
     assert!(start
-        .developer_tools
-        .as_ref()
+        .developer_tools()
         .unwrap()
         .variants()
         .iter()
@@ -201,7 +200,7 @@ fn scan_provider_shared_session_and_replay() {
     let done = wait_scan(&service);
     assert_eq!(done, service.start_developer_tools_scan(req).unwrap());
     assert_eq!(done.state, ScanState::Completed);
-    let variants = done.developer_tools.as_ref().unwrap().variants();
+    let variants = done.developer_tools().unwrap().variants();
     assert_eq!(variants[0].outcome(), ProviderOutcome::Measured);
     assert!(variants[1..]
         .iter()
@@ -226,7 +225,7 @@ fn scan_provider_cancel_retains_gate_and_bounds_json() {
             assert_eq!(stopped.state, ScanState::Cancelling);
             assert_rows(&stopped);
             assert_eq!(
-                stopped.developer_tools.unwrap().variants()[0].coverage(),
+                stopped.developer_tools().unwrap().variants()[0].coverage(),
                 Coverage::Partial
             );
         }
@@ -239,7 +238,7 @@ fn scan_provider_cancel_retains_gate_and_bounds_json() {
         let done = wait_scan(&service);
         assert!(!done.worker_active);
         assert_rows(&done);
-        let rows = done.developer_tools.as_ref().unwrap().variants();
+        let rows = done.developer_tools().unwrap().variants();
         assert!(rows[1..]
             .iter()
             .all(|r| r.outcome() == ProviderOutcome::NotAttempted));
@@ -248,7 +247,7 @@ fn scan_provider_cancel_retains_gate_and_bounds_json() {
             DecimalQuantity(3)
         );
         assert_eq!(
-            done.developer_tools.unwrap().variants()[0].coverage(),
+            done.developer_tools().unwrap().variants()[0].coverage(),
             Coverage::Partial
         );
         match finish {
@@ -293,7 +292,7 @@ fn scan_provider_cancelling_empty_measured_root_keeps_allocation_unavailable() {
         assert_eq!(snapshot.metrics.logical_coverage, Coverage::Partial);
         assert_eq!(snapshot.metrics.allocated_coverage, Coverage::Unavailable);
         assert_eq!(snapshot.metrics.observed_allocated_bytes, None);
-        let row = &snapshot.developer_tools.as_ref().unwrap().variants()[0];
+        let row = &snapshot.developer_tools().unwrap().variants()[0];
         assert_eq!(row.outcome(), ProviderOutcome::Measured);
         assert_eq!(row.metrics(), Some(&snapshot.metrics));
     }
