@@ -214,6 +214,15 @@ validates each provider finding and keeps it protected and observation-only.
 The IPC start accepts only request identity, epoch and mode. Query
 and cancel remain shared. Provider discovery and results stay in memory.
 
+## Proposed Phase 04.2 boundary
+
+The [Node Runtimes design](superpowers/specs/2026-12-01-phase-04-2-node-runtimes-design.md)
+proposes an additive typed provider-group start alongside the legacy cache
+command. The coordinator still owns one worker and one retained snapshot.
+Fixed macOS recipes produce bounded version-root proofs. The shared scanner
+and accounting table measure verified roots, and core policy keeps runtime
+findings protected. Real integration depends on the existing native ACL gate.
+
 ## UI verification boundary
 
 Every phase that changes user-facing UI has two independent acceptance gates: functional QA and human visual QA. Automated checks and agent inspection can produce `FUNCTIONAL QA: PASS`; only human inspection of the running application can produce `VISUAL QA: PASS`. A UI phase remains incomplete while its visual result is awaiting human review.
