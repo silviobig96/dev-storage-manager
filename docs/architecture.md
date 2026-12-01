@@ -214,14 +214,16 @@ validates each provider finding and keeps it protected and observation-only.
 The IPC start accepts only request identity, epoch and mode. Query
 and cancel remain shared. Provider discovery and results stay in memory.
 
-## Proposed Phase 04.2 boundary
+## Phase 04.2 scoped provider boundary
 
 The [Node Runtimes design](superpowers/specs/2026-12-01-phase-04-2-node-runtimes-design.md)
-proposes an additive typed provider-group start alongside the legacy cache
-command. The coordinator still owns one worker and one retained snapshot.
-Fixed macOS recipes produce bounded version-root proofs. The shared scanner
-and accounting table measure verified roots, and core policy keeps runtime
-findings protected. Real integration depends on the existing native ACL gate.
+defines the additive provider-group start alongside the legacy cache command.
+The coordinator owns one worker and one retained snapshot. Fixed macOS
+recipes produce bounded version-root proofs. The shared scanner and
+accounting table measure verified roots, and core policy keeps runtime
+findings protected. The real start route was connected after the native ACL
+gate. The [verification record](superpowers/reviews/2026-12-01-phase-04-2-node-runtimes-verification.md)
+tracks the remaining keyboard and human visual checks.
 
 ## UI verification boundary
 

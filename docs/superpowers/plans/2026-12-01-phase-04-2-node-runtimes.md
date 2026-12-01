@@ -3,7 +3,7 @@
 > **For agentic workers:** Use Superpowers `subagent-driven-development` or
 > `executing-plans` in the existing checkout. Track verified steps with `- [ ]`.
 
-- **Status** — Proposed. Human review precedes implementation.
+- **Status** — Approved for implementation. Checkboxes reflect verified work.
 - **Design** — [Phase 04.2 specification](../specs/2026-12-01-phase-04-2-node-runtimes-design.md)
 - **Design base** — `700adc018c975db122b29c11d2b1e224dca9a1b9`
 
@@ -23,7 +23,7 @@ App-owned scan controller and current Overview/Workspaces views.
 `crates/core/src/providers/runtimes.rs` and `runtimes/tests.rs`,
 `crates/core/src/scanner/{model,policy}.rs`.
 
-- [ ] RED with `cargo test -p dev-storage-core runtime_ --locked`. Assert the
+- [x] RED with `cargo test -p dev-storage-core runtime_ --locked`. Assert the
       five exact layout keys and prefixes, NVM and fnm `v` forms, Volta bare form,
       numeric ordering (`22.10.0` ahead of `22.9.0`), zero and `u32::MAX`
       components, and rejection of overflow, leading zeros, extra components,
@@ -31,7 +31,7 @@ App-owned scan controller and current Overview/Workspaces views.
       Assert that a forged untyped or incomplete proof cannot create a validated
       finding. Ordinary absent marker, wrong type and unknown attributes yield
       unverified/unavailable evidence, with no metrics.
-- [ ] Implement `ProviderScanGroup`, strict `ProviderScanRequest`,
+- [x] Implement `ProviderScanGroup`, strict `ProviderScanRequest`,
       `RuntimeManager`, `RuntimeLayout`, `RuntimeVersion` and `RuntimeVersionKey`.
       Use the existing `ScanRequestId`, `ScanEpoch` and `ScanMode`. Derive
       manager and spelling from the fixed layout and triple, and keep the cache
@@ -40,7 +40,7 @@ App-owned scan controller and current Overview/Workspaces views.
       outcomes and up to 32 verified version rows. Test that every validated
       result stays `Protected`, `Unknown` and action-free. Keep evidence and
       diagnostics typed and avoid sending native IDs, raw paths or child names.
-- [ ] Serialize golden workspace/cache snapshots (including
+- [x] Serialize golden workspace/cache snapshots (including
       initial, partial and completed wire forms) and assert their previous exact
       key sets and values. Assert Node `nodeRuntimes` appears by itself alongside
       empty `workspaces`, and invalid group/null/extra keys fail decoding.
@@ -52,7 +52,7 @@ App-owned scan controller and current Overview/Workspaces views.
 `crates/application/src/provider_scans.rs`, new
 `crates/application/src/provider_scans/runtimes.rs` and its tests.
 
-- [ ] RED with `cargo test -p dev-storage-core scan_runtime_ --locked` and
+- [x] RED with `cargo test -p dev-storage-core scan_runtime_ --locked` and
       `cargo test -p dev-storage-application scan_runtime_ --locked`. Synthetic
       versions share file and directory identities across managers and fnm
       layouts. Reverse input ordering and assert the same exclusive owner and
@@ -61,7 +61,7 @@ App-owned scan controller and current Overview/Workspaces views.
       measured root, a null unmeasured result, logical-complete/allocation-unknown
       and an overflow cannot be confused. Check 32 selected slots succeed and
       a 33rd root never reaches the walker.
-- [ ] Extend `ScanRoot`/`ScanRootKey` with runtime proofs and keys. Reuse
+- [x] Extend `ScanRoot`/`ScanRootKey` with runtime proofs and keys. Reuse
       `scan_roots_with_diagnostics` and the existing fixed `RootSlot` mapping,
       masked dependencies and 64-byte identity slots. Implement only a runtime
       result projection and checked aggregation by manager. Fold the existing
@@ -71,7 +71,7 @@ App-owned scan controller and current Overview/Workspaces views.
       Reject mixed root kinds before opening a descriptor. Choose the shared
       revalidation counter once from the homogeneous Rust batch and verify
       runtime anchor calls use the runtime counter while cache calls keep 192.
-- [ ] GREEN with both focused runs. Run
+- [x] GREEN with both focused runs. Run
       `cargo test -p dev-storage-core scan_ --locked` and
       `cargo test -p dev-storage-application scan_provider_ --locked` for existing
       overlap, limit, overflow and replay behavior. Commit
@@ -83,7 +83,7 @@ App-owned scan controller and current Overview/Workspaces views.
 new `crates/platform/src/macos/runtime_providers.rs` and
 `runtime_providers/tests.rs`, `crates/core/src/scanner/model.rs`.
 
-- [ ] RED with `cargo test -p dev-storage-platform runtime_ --locked -- --nocapture`.
+- [x] RED with `cargo test -p dev-storage-platform runtime_ --locked -- --nocapture`.
       Fixtures cover zero managers, each manager alone, all three, both fnm
       fallback paths alongside XDG, same numeric version at two locations,
       21 versions in one manager, a 25th verified candidate, a 33rd group candidate,
@@ -95,7 +95,7 @@ new `crates/platform/src/macos/runtime_providers.rs` and
       directories, dataless/mount/attribute omissions and replacements between
       enumeration, proof and revalidation. Assert no unreadable path is
       enumerated and no regular file descriptor is opened.
-- [ ] Reuse and narrowly share the macOS provider descriptor, metadata and
+- [x] Reuse and narrowly share the macOS provider descriptor, metadata and
       credential helpers. Permit up to eight validated home components for the
       Node recipes. Add `ATTR_CMN_ACCESSMASK` to the runtime marker observation
       with equivalent full returned-mask and exact-name validation. Retain typed
@@ -110,10 +110,13 @@ new `crates/platform/src/macos/runtime_providers.rs` and
       Node metadata separately, count discovery attempts against the existing
       entry pool, drop all discovery cursors before traversal and retain the
       existing cache 192/192 counters unchanged.
-- [ ] GREEN with the focused run. Log per-layout/proof issued calls,
-      revalidation, name attempts, high-water descriptors and bounded storage
-      for normal 21-version and 32-root fixtures under both modes. Record counts
-      from the actual adapter. Refuse an apparently complete result on forced
+- [x] GREEN with the focused run. Use temporary fixtures with 21 NVM
+      versions, 32 roots across managers with all three fnm layouts, the
+      eight-component home, rejected candidates before valid ones, and exact
+      budget boundaries. Run Quick and Deep on the valid scenarios. Record
+      issued discovery and revalidation calls, examined names, candidate
+      checks, verified roots, shared and walker attempts, peak descriptors,
+      bounded storage, and each outcome or stop reason. Refuse an apparently complete result on forced
       caps, cancellation or errors. Run
       `cargo test -p dev-storage-platform provider_ --locked` and
       `cargo test -p dev-storage-platform scan_ --locked` for native regressions.
@@ -132,7 +135,7 @@ checks or silently change a limit.
 `crates/application/src/scans/tests/provider_scans.rs`,
 `crates/core/src/scanner/model.rs`.
 
-- [ ] RED with `cargo test -p dev-storage-application scan_scoped_provider_ --locked`.
+- [x] RED with `cargo test -p dev-storage-application scan_scoped_provider_ --locked`.
       Assert the legacy and explicit cache starts replay one retained session
       before epoch/busy handling. The same ID with a different group, mode or
       workspace intent conflicts. A distinct stale request retains its existing
@@ -141,7 +144,7 @@ checks or silently change a limit.
       Use a cancel barrier to assert the worker and ActivityGate remain held
       until actual exit, no new scan or workspace writes while held, and health,
       reads and workspace availability still respond.
-- [ ] Normalize the old command before `ScanIntent` comparison. Route the
+- [x] Normalize the old command before `ScanIntent` comparison. Route the
       typed group through the current provider-runner boundary, with a typed
       projection for each group and one coordinator/worker reservation. Keep
       revision, payload limit, unknown outcome recovery and retention logic
@@ -149,7 +152,7 @@ checks or silently change a limit.
       existing bounded unavailable error for either group. The opt-in harness
       supplies counted synthetic runners for both groups. Keep the existing
       legacy route wired to its original runtime boundary.
-- [ ] GREEN focused run and `cargo test -p dev-storage-application scan_ --locked`.
+- [x] GREEN focused run and `cargo test -p dev-storage-application scan_ --locked`.
       Commit `feat(application): preserve scan lifecycle across provider groups`.
 
 ## Task 5 — Additive Tauri command and native ACL gate
@@ -159,13 +162,14 @@ checks or silently change a limit.
 `src-tauri/permissions/autogenerated/start_provider_scan.toml`, and
 `src-tauri/tests/native_acceptance/{acl,mod}.rs`.
 
-- [ ] RED with `cargo test -p dev-storage-manager scan_scoped_provider_ --locked`.
-      MockRuntime checks omitted/unknown group, wrong mode, invalid IDs/epoch,
+- [x] RED with `cargo test -p dev-storage-manager scan_scoped_provider_ --locked`.
+      Invoke the real registered handler under MockRuntime. Check
+      omitted/unknown group, wrong mode, invalid IDs/epoch,
       null, raw body and extra top-level/inner keys (`path`, `limits`,
       `providers`). The old command still rejects `group`. Each invalid and
       unauthorized invocation has zero worker entries. Main can use both groups
       with the counted synthetic runner and existing query/cancel commands.
-- [ ] Add only `start_provider_scan`. Use the existing strict envelope and
+- [x] Add only `start_provider_scan`. Use the existing strict envelope and
       actual containing-window guard pattern. Register the handler once and add
       its generated command-specific permission to the existing local `main`
       grant. Add opt-in `scoped-provider-acl` in the current native target,
@@ -178,7 +182,7 @@ checks or silently change a limit.
       control for both scoped starts and the legacy start, and unchanged fixture
       configuration on denied calls. Treat absent bridge, timeout and navigation
       failure as inconclusive.
-- [ ] GREEN with the focused command and the real WKWebView matrix:
+- [x] GREEN with the focused command and the real WKWebView matrix:
 
   ```sh
   npm run build
@@ -200,7 +204,7 @@ open. Do not grant remote or generic filesystem permissions to make QA pass.
 `crates/platform/src/macos.rs`, `src-tauri/src/native_runtime.rs`,
 `src-tauri/tests/native_acceptance/mod.rs` and new `runtime_smoke.rs`.
 
-- [ ] RED with `cargo test -p dev-storage-application scan_runtime_fixture_ --locked -- --nocapture`.
+- [x] RED with `cargo test -p dev-storage-application scan_runtime_fixture_ --locked -- --nocapture`.
       Drive zero roots after all layouts were checked, every source missing,
       denied plus successful locations, unverified marker, all roots invalid,
       depth, identity, descriptor and diagnostics ceilings, and entry attempt
@@ -210,7 +214,7 @@ open. Do not grant remote or generic filesystem permissions to make QA pass.
       syscall until after cancel and assert that no second worker can start.
       Exercise 32 rows and maximal diagnostics against real serialized payload
       size and terminal reserve without altering legacy projections.
-- [ ] Wire the new scoped start to the real cache runner and verified Node
+- [x] Wire the new scoped start to the real cache runner and verified Node
       adapter only after B. Reuse the existing
       macOS setup, one worker, one table and in-memory retained result. Add
       native `runtime-smoke`, using a temporary real filesystem, DB and Rust-only
@@ -223,7 +227,7 @@ open. Do not grant remote or generic filesystem permissions to make QA pass.
       full 32-root case. Compare fixture manifests/identity metadata before and
       after, and use existing native test tracing to verify excluded entries are
       never followed. Tests never resolve a production runner against real HOME.
-- [ ] GREEN focused run. Run real smoke and legacy regressions:
+- [x] GREEN focused run. Run real smoke and legacy regressions:
 
   ```sh
   CARGO_TARGET_DIR=target/native-acceptance cargo test -p dev-storage-manager --test native_acceptance --features native-acceptance,tauri/custom-protocol --locked -- --case runtime-smoke
@@ -247,7 +251,7 @@ their matching tests, `src/views/OverviewView.tsx` and its test,
 `src/views/WorkspacesView.tsx` if shared lock/status messaging needs a scope
 label. Add `NodeRuntimeResults.tsx` only for the runtime row projection.
 
-- [ ] RED with
+- [x] RED with
       `npm run test:run -- src/features/scans/useWorkspaceScan.test.tsx src/features/scans/DeveloperToolsSection.test.tsx src/views/OverviewView.test.tsx src/views/WorkspacesView.test.tsx`.
       Assert keyboard-operable group selection, default JavaScript Caches, no
       start on selection, both modes with zero workspaces, exact typed request
@@ -259,14 +263,14 @@ label. Add `NodeRuntimeResults.tsx` only for the runtime row projection.
       unverified vs unavailable vs boundary/cancel notices, help for custom
       locations, and appropriate copy for known zero, counted elsewhere and
       missing allocation. Check accessible names and focus behavior.
-- [ ] Implement scoped DTO/discriminator handling in `src/lib/scans.ts` and
+- [x] Implement scoped DTO/discriminator handling in `src/lib/scans.ts` and
       the one App-owned controller. Keep Quick/Deep/Cancel on the Overview
       section, add a labelled two-value group selector and use existing list,
       alert and control primitives for manager/version observations. Keep layout
       wrapping and nonintrusive announcements. Omit graphs, new routes, cleanup,
       action estimates and claims about active/default tool versions. Retain
       the original workspace and cache presentation when those scopes run.
-- [ ] GREEN with the focused command plus `npm run lint` and `npm run build`.
+- [x] GREEN with the focused command plus `npm run lint` and `npm run build`.
       Commit `feat(ui): select tool scan groups and show runtime observations`.
 
 **Checkpoint C — verified fixture data and new UI.** Inspect the integration
@@ -280,9 +284,9 @@ final native QA only once narrow tests and smoke cases support those claims.
 `runtime_ui.rs`, this plan, and a dated
 `docs/superpowers/reviews/YYYY-MM-DD-phase-04-2-node-runtimes-verification.md`.
 
-- [ ] Extend the existing opt-in target with `runtime-ui` on controlled
+- [x] Extend the existing opt-in target with `runtime-ui` on controlled
       fixtures. Build current frontend assets before the case. From Overview,
-      switch group with keyboard, run Quick and Deep with zero workspaces,
+      switch group through DOM activation in native WKWebView, run Quick and Deep with zero workspaces,
       recover/cancel a live scan, and inspect a real complete and partial runtime
       result. Verify no old metrics are relabelled, Workspaces remains reachable,
       and the selected group, evidence, location, coverage and focus remain
@@ -291,7 +295,7 @@ final native QA only once narrow tests and smoke cases support those claims.
       fixture windows and no global macOS preference changes without permission.
       Keep [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
       deferred. Record what genuinely ran in WKWebView vs automated DOM tests.
-- [ ] Consolidate gates with the commands below, including explicit cases for
+- [x] Consolidate gates with the commands below, including explicit cases for
       the opt-in Cargo target. Record commands, commit/artefact, status and any
       inconclusive checks.
 
@@ -312,7 +316,7 @@ final native QA only once narrow tests and smoke cases support those claims.
   git diff --check
   ```
 
-- [ ] Verify `npm run build` includes `tsc -b`. Compile the production main
+- [x] Verify `npm run build` includes `tsc -b`. Compile the production main
       with `cargo build -p dev-storage-manager --bin dev-storage-manager --all-features --locked`.
       Inspect `cargo tree -p dev-storage-manager --edges normal,build,features --locked`,
       targets, `cfg` and inclusion sites, the real `.app` and the read-only mounted
@@ -321,15 +325,22 @@ final native QA only once narrow tests and smoke cases support those claims.
       all features. Inspect final diff for schema 2, unchanged bundle identifier,
       legacy scan compatibility, absence of binaries/private data and absence of
       content access, commands, user-folder writes, extra authority, telemetry
-      or unrelated features. Record normal bundle launch separately. Run scoped
-      scans only in the fixture harness because production resolves the real account.
-- [ ] Capture or present native fixture UI for explicit human visual review
+      or unrelated features. Inspect the normal bundle and record any launch separately. Run
+      scoped scans only in the fixture harness because production resolves the real account.
+- [x] Capture or present native fixture UI for explicit human visual review
       in both appearances. State `HUMAN VISUAL QA: AWAITING HUMAN REVIEW` until
       granted. Document historical evidence separately, including the Phase 04.1
       real-world numbers, preserve the Phase 05 Dashboard/VoiceOver and Phase 09
       `retiredEpochs` follow-ups, and keep fixture reorganization as maintenance.
       Commit `docs: record Node runtime provider verification` when evidence is
       ready. Update plan checkboxes only for verified work.
+
+- [ ] Verify actual native keyboard selection and focus in the foreground
+      `runtime-ui --capture` case. The automated DOM flow and
+      `--capture-view` screenshots do not cover this item. The trusted input
+      attempt timed out.
+- [ ] Record explicit human visual approval after the running app is reviewed.
+      Current status is **AWAITING HUMAN REVIEW**.
 
 **Checkpoint D — completion.** Functional, native and explicit human visual
 QA are separate gates. Native security failure blocks real integration. Scope

@@ -71,10 +71,13 @@ Release acceptance remains ungranted. See the
 [JavaScript caches specification](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md),
 [implementation plan](superpowers/plans/2026-11-30-phase-04-1-javascript-providers.md)
 and [human acceptance decision](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#human-acceptance-decision).
-Phase 04.2 has a proposed
+Phase 04.2 implements explicit JavaScript Caches and Node Runtimes groups.
+See the
 [Node Runtimes and scoped scans specification](superpowers/specs/2026-12-01-phase-04-2-node-runtimes-design.md)
 and [implementation plan](superpowers/plans/2026-12-01-phase-04-2-node-runtimes.md).
-Implementation has yet to start.
+Trusted native keyboard verification and human visual QA remain pending in the
+[verification record](superpowers/reviews/2026-12-01-phase-04-2-node-runtimes-verification.md).
+Phase 04.3 has yet to start.
 
 In Phase 04.2, evaluate explicit tool-group scope and bounded budgets under
 [P04-SCAN-SCALABILITY](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#p04-scan-scalability).

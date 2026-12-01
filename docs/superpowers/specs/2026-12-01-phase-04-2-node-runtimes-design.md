@@ -1,7 +1,7 @@
 # Phase 04.2 — Node Runtimes & Scoped Provider Scans
 
 - **Date** — 2026-12-01
-- **Status** — Proposed for human review
+- **Status** — Approved for implementation
 - **Platform** — macOS
 - **Base** — `700adc018c975db122b29c11d2b1e224dca9a1b9`
 - **Implementation** — [Phase 04.2 plan](../plans/2026-12-01-phase-04-2-node-runtimes.md)
@@ -17,8 +17,8 @@ attests to a compatible layout and metadata observed during this session.
 Established constraints are read-only metadata access, explicit starts,
 one active session and worker, one shared scanner, no cleanup authority,
 and preservation of Workspaces, the five JavaScript cache variants, SQLite
-schema 2 and the bundle identifier. The layouts, limits, IPC evolution and
-presentation below are design proposals for this phase.
+schema 2 and the bundle identifier. The human approved the layouts, limits,
+IPC evolution and minimal Overview presentation for this phase.
 
 [Phase 04.1's voluntary observations](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#voluntary-human-scan-observations)
 show that Quick exhausted 25,000 attempts while measuring npm and left pnpm
@@ -296,8 +296,9 @@ up to four each). A same-mount version-parent prefix costs at most eight
 per layout for readable cursor setup, identity/change guards and 64 logical
 name calls plus dot entries. One candidate check costs up to 16 for the
 reopened prefix, parent fingerprint, up to three directory opens with
-attributes and one marker. The sizing sum is `39 + 5 × (8 + 72) + 64 × 16 =
-1,463`. Revalidation repeats the 39-call home anchor, up to 16 calls for
+attributes and one marker. Up to 45 calls cover one final fingerprint
+recheck for each listed parent. The sizing sum is `39 + 5 × (8 + 72) +
+64 × 16 + 45 = 1,508`. Revalidation repeats the 39-call home anchor, up to 16 calls for
 prefix/fingerprint/marker, and allows seven calls for the readable root and
 checked cursor, or `32 × 62 = 1,984`.
 The chosen ceilings leave small margins for the exact safe composition. Do
@@ -346,9 +347,11 @@ Use controlled fixture homes exclusively, with no production home override.
 Proposed new authority is limited to automatic resolution of these fixed
 paths after the explicit Node Runtimes start, followed by the bounds above.
 
-Review the fnm choices, stable-release-only parser and marker, typed additive
-start, bounded selection and first-owner presentation, and Node-specific
-call allowances before implementation. Functional QA and fresh human
-visual QA are required. Keep [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
+The implementation checkpoint must measure 21 valid NVM versions, 32
+distributed roots with all three fnm layouts, the deepest supported temporary
+home, rejected candidates ahead of valid ones, and exact budget boundaries.
+The estimated calls above guide composition. Fixture receipts determine
+whether the implementation fits the approved limits. Functional QA and fresh
+human visual QA are required. Keep [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
 for Phase 05. Preserve stale-response protection and bound `retiredEpochs`
 before Phase 09. Native fixture reorganization remains maintenance.
