@@ -258,7 +258,13 @@ pub(super) async fn run(fixture: &Fixture) -> QaResult<Value> {
     )?;
     wait_for(&main, r#"(() => {
         const rows = [...document.querySelectorAll('.scan-summary .data-list > li:has(.variant-metric)')];
-        return rows.length===5 && [4,7,5,6,8].every((n,i) => rows[i].textContent.includes(n+' bytes') && rows[i].textContent.includes('Measured contribution')) &&
+        const markers = ['Sibling index-v5 directory', 'Yarn Classic package with a node_modules directory',
+            'Yarn Modern archive filename', 'Sibling index directory', 'Sibling index.db file'];
+        return rows.length===5 && [4,7,5,6,8].every((n,i) => {
+            const logical = [...rows[i].querySelectorAll('.variant-metric')].find(p => p.textContent.startsWith('Logical'));
+            return logical?.querySelector(':scope > .numeric')?.textContent === n+' bytes' &&
+                rows[i].textContent.includes('Evidence: '+markers[i]) && rows[i].textContent.includes('Measured contribution');
+        }) &&
             document.querySelector('.scan-summary').textContent.includes('Reclaimable space is unknown.');
     })()"#, "five measured contributions and protection").await?;
     if let Some(args) = std::env::args()

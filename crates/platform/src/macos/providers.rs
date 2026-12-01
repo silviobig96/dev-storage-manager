@@ -310,6 +310,8 @@ fn sample(root: &Directory, id: ProviderRootId, io: &ProbeIo) -> ScanResult<Witn
                 code @ (ScanDiagnosticCode::SymlinkExcluded
                 | ScanDiagnosticCode::SpecialExcluded
                 | ScanDiagnosticCode::MountExcluded
+                // observe rejects incomplete attributes before deriving SyncRoot.
+                | ScanDiagnosticCode::CloudScopeUnsupported
                 | ScanDiagnosticCode::CloudNotMaterialized),
             )) => {
                 // A known policy exclusion disqualifies this candidate only.

@@ -20,6 +20,14 @@ import type {
 import { CoverageDetails, Measurements } from './ScanSection';
 import type { WorkspaceScanController } from './useWorkspaceScan';
 
+const evidenceLabels: Record<ProviderResult['evidence'][number], string> = {
+  npm_index_v5: 'Sibling index-v5 directory',
+  yarn_classic_package: 'Yarn Classic package with a node_modules directory',
+  yarn_modern_archive: 'Yarn Modern archive filename',
+  pnpm_index_directory: 'Sibling index directory',
+  pnpm_index_database: 'Sibling index.db file',
+};
+
 function outcomeText(row: ProviderResult, live: boolean) {
   switch (row.outcome) {
     case 'measured':
@@ -218,6 +226,9 @@ export function DeveloperToolsSection({
                       <strong>{providerLabels[row.rootId]}</strong>
                       <p>{row.locationLabel}</p>
                       <p>{outcomeText(row, snapshot.workerActive)}</p>
+                      {row.evidence.map((code) => (
+                        <p key={code}>Evidence: {evidenceLabels[code]}</p>
+                      ))}
                       {row.metrics && (
                         <>
                           <VariantMetric

@@ -14,6 +14,8 @@ enum Probe {
     Changed,
     Ambiguous,
     Cutoff,
+    LastDiscoveryCall,
+    LastRevalidationCall,
     SampleLimit,
 }
 
@@ -75,14 +77,24 @@ impl ProviderDiscovery for Fixture {
     ) -> Result<ProviderProbe, StopReason> {
         // Only issued calls debit the same discovery allowance.
         self.counts.probes.fetch_add(1, SeqCst);
-        budget.charge_native_call().unwrap();
+        if let Err(code) = budget.charge_native_call() {
+            return Ok(ProviderProbe::Unavailable(code));
+        }
         for _ in 0..self.trees[id as usize].samples {
             budget.charge_sample_call(id).unwrap();
             self.counts.samples.fetch_add(1, SeqCst);
         }
         Ok(match self.probes[id as usize] {
             Probe::Missing => ProviderProbe::Missing,
-            Probe::Verified | Probe::Changed => ProviderProbe::Verified(proof(id)),
+            Probe::LastDiscoveryCall => {
+                for _ in 1..192 {
+                    budget.charge_native_call().unwrap();
+                }
+                ProviderProbe::Verified(proof(id))
+            }
+            Probe::Verified | Probe::Changed | Probe::LastRevalidationCall => {
+                ProviderProbe::Verified(proof(id))
+            }
             Probe::Denied => ProviderProbe::Unavailable(ScanDiagnosticCode::RootDenied),
             Probe::Ambiguous => {
                 ProviderProbe::Unverified(ScanDiagnosticCode::ProviderEvidenceMissing)
@@ -109,7 +121,15 @@ impl ScanFilesystem for Fixture {
         };
         let id = proof.id();
         self.counts.anchors.fetch_add(1, SeqCst);
-        budget.unwrap().charge_native_call().unwrap();
+        let budget = budget.unwrap();
+        budget
+            .charge_native_call()
+            .map_err(ScanIoError::Diagnostic)?;
+        if matches!(self.probes[id as usize], Probe::LastRevalidationCall) {
+            for _ in 1..192 {
+                budget.charge_native_call().unwrap();
+            }
+        }
         if matches!(self.probes[id as usize], Probe::Changed) {
             return Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged));
         }
@@ -255,6 +275,36 @@ fn run(
     assert_eq!(counts.live.load(SeqCst), 0);
     (report, rows, counts)
 }
+#[test]
+fn scan_provider_exact_candidate_boundary_discovery() {
+    check_exact_boundary(Probe::LastDiscoveryCall, 1);
+}
+#[test]
+fn scan_provider_exact_candidate_boundary_revalidation() {
+    check_exact_boundary(Probe::LastRevalidationCall, 5);
+}
+fn check_exact_boundary(first: Probe, probes_expected: usize) {
+    let mut probes = [Probe::Verified; 5];
+    probes[0] = first;
+    let mut trees = [Tree::default(); 5];
+    trees[0].files = 1;
+    let (report, rows, counts) = run(probes, trees, ScanMode::Quick);
+    assert_eq!(report.state, ScanState::Partial);
+    assert_eq!(report.progress.coverage, Coverage::Partial);
+    assert_eq!(report.progress.metrics.observed_logical_bytes.0, 4);
+    assert_eq!(rows.variants()[0].outcome(), ProviderOutcome::Measured);
+    assert!(rows.variants()[1..]
+        .iter()
+        .all(|row| row.outcome() == ProviderOutcome::NotAttempted));
+    assert_eq!(counts.probes.load(SeqCst), probes_expected);
+    assert_eq!(counts.anchors.load(SeqCst), 1);
+    assert_eq!(report.progress.diagnostics.len(), 1);
+    assert_eq!(
+        report.progress.diagnostics[0].code,
+        ScanDiagnosticCode::ProviderProbeLimit
+    );
+}
+
 #[test]
 fn scan_provider_integration_classifies_empty_failed_and_cutoff_discovery() {
     use ProviderOutcome::*;

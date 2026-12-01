@@ -530,6 +530,13 @@ impl Engine {
             self.current_root = index;
             control.checkpoint()?;
             let owner = RootSlot::new(index);
+            if matches!(self.roots[index], ScanRoot::Provider(_))
+                && revalidation.native_calls_exhausted()
+            {
+                self.revalidation_cutoff = true;
+                self.diagnostic(owner, ScanDiagnosticCode::ProviderProbeLimit)?;
+                break;
+            }
             self.accounting.register_root(owner);
             self.states[index] = WorkspaceScanState::Validating;
             self.publish(control, publish, true);

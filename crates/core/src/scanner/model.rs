@@ -171,8 +171,11 @@ pub struct DiscoveryBudget {
 }
 impl DiscoveryBudget {
     const NATIVE_CALL_LIMIT: u16 = 192;
+    pub fn native_calls_exhausted(&self) -> bool {
+        self.native_calls == Self::NATIVE_CALL_LIMIT
+    }
     pub fn charge_native_call(&mut self) -> Result<(), ScanDiagnosticCode> {
-        if self.native_calls == Self::NATIVE_CALL_LIMIT {
+        if self.native_calls_exhausted() {
             return Err(ScanDiagnosticCode::ProviderProbeLimit);
         }
         self.native_calls += 1;
@@ -191,7 +194,7 @@ impl DiscoveryBudget {
     }
     /// Charge both counters atomically before the first raw read of a sample attempt.
     pub fn charge_sample_call(&mut self, root: ProviderRootId) -> Result<(), ScanDiagnosticCode> {
-        if self.native_calls == Self::NATIVE_CALL_LIMIT {
+        if self.native_calls_exhausted() {
             return Err(ScanDiagnosticCode::ProviderProbeLimit);
         }
         self.charge_cursor_attempt(root)?;

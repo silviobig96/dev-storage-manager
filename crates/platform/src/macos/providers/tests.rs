@@ -431,6 +431,50 @@ fn patch(name: &OsStr, mutate: fn(&mut [u8])) {
 }
 
 #[test]
+fn provider_sampler_skips_known_sync_root_before_local_witness() {
+    let f = Fixture::new();
+    let root = "Library/Caches/Yarn/v6";
+    for package in ["npm-first", "npm-second"] {
+        f.dir(&format!("{root}/{package}/node_modules"));
+    }
+    let mut entries = fs::read_dir(f.home.path().join(root)).unwrap();
+    let excluded = entries.next().unwrap().unwrap().file_name();
+    let local = entries.next().unwrap().unwrap().file_name();
+    let sync_root =
+        |bytes: &mut [u8]| bytes[76..84].copy_from_slice(&EF_IS_SYNC_ROOT.to_ne_bytes());
+    patch(&excluded, sync_root);
+    take_events();
+    let proof = f.proof(YarnClassicV6);
+    let events = take_events();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::MetadataAt {name,..} if name == excluded.as_bytes())));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Event::OpenAt {name,..} if name == excluded.as_bytes())));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::OpenAt {name,..} if name == local.as_bytes())));
+
+    patch(&local, sync_root);
+    assert!(matches!(
+        f.adapter.anchor_root(
+            &ScanRoot::Provider(proof),
+            Some(&mut DiscoveryBudget::default()),
+            &f.control
+        ),
+        Err(ScanIoError::Diagnostic(
+            ScanDiagnosticCode::CloudScopeUnsupported
+        ))
+    ));
+    patch(&excluded, |bytes| bytes[20..24].fill(0));
+    assert!(matches!(
+        f.probe(YarnClassicV6),
+        ProviderProbe::Unavailable(ScanDiagnosticCode::UnsupportedFilesystem)
+    ));
+}
+
+#[test]
 fn provider_native_scope_mount_cloud_and_identity() {
     use ScanDiagnosticCode as Code;
     let f = Fixture::new();

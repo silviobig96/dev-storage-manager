@@ -136,9 +136,24 @@ impl DeveloperToolsScanRunner for MetadataProviderRunner {
         let mut cutoff = false;
         for spec in catalog() {
             let id = spec.root_id;
-            let result = control
-                .checkpoint()
-                .and_then(|()| self.discovery.probe(id, control, &mut budget))
+            if let Err(reason) = control.checkpoint() {
+                control.request_stop(reason);
+                break;
+            }
+            if budget.native_calls_exhausted() {
+                cutoff = true;
+                if let Err(reason) = diagnostics.record(
+                    Some(ScanRootKey::Provider(id)),
+                    ScanDiagnosticCode::ProviderProbeLimit,
+                    DiagnosticSeverity::Warning,
+                ) {
+                    control.request_stop(reason);
+                }
+                break;
+            }
+            let result = self
+                .discovery
+                .probe(id, control, &mut budget)
                 .and_then(|probe| control.checkpoint().map(|()| probe));
             let probe = match result {
                 Ok(probe) => probe,

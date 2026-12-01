@@ -98,6 +98,36 @@ it('names each fixed payload and reports both exact observations, coverage and s
     ).queryByText(/bytes|GiB/),
   ).toBeNull();
 });
+const markers = [
+  ['npm_index_v5', 'Sibling index-v5 directory'],
+  [
+    'yarn_classic_package',
+    'Yarn Classic package with a node_modules directory',
+  ],
+  ['yarn_modern_archive', 'Yarn Modern archive filename'],
+  ['pnpm_index_directory', 'Sibling index directory'],
+  ['pnpm_index_database', 'Sibling index.db file'],
+] as const;
+
+it('displays the observed marker in each verified row', () => {
+  const tools = show(
+    markers.map(([code], i) =>
+      row(i, {
+        outcome: i === 2 ? 'unavailable' : 'measured',
+        evidence: [code],
+        metrics: i === 2 ? null : scanMetrics(),
+      }),
+    ),
+  );
+  markers.forEach(([, label], i) => {
+    expect(
+      within(tools.getByText(row(i).locationLabel).closest('li')!).getByText(
+        'Evidence: ' + label,
+      ),
+    ).toBeVisible();
+  });
+});
+
 it.each([true, false])(
   'distinguishes five missing locations from an unattempted cancelled scan (%s)',
   (missing) => {
@@ -115,6 +145,7 @@ it.each([true, false])(
     expect(tools.getByRole('status')).toHaveTextContent(
       missing ? 'No supported cache location found.' : /cancelled/i,
     );
+    expect(tools.queryByText(/^Evidence:/)).toBeNull();
     if (!missing)
       expect(
         tools.queryByText(/No supported cache location found/i),
