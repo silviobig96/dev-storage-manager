@@ -786,7 +786,9 @@ impl ScanDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
             Self::RuntimeNameLimit => "The runtime location name limit was reached.",
-            Self::RuntimeCandidateLimit => "The runtime candidate check limit was reached.",
+            Self::RuntimeCandidateLimit => {
+                "A Node runtime discovery limit left some candidates unchecked."
+            }
             Self::RuntimeParentChanged => {
                 "The runtime version location changed after it was listed."
             }

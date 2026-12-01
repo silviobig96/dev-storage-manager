@@ -150,6 +150,15 @@ fn scan_runtime_rejects_mixed_batches_and_a_33rd_slot_before_anchoring() {
 }
 
 #[test]
+fn runtime_candidate_limit_diagnostic_describes_incomplete_discovery() {
+    let message = ScanDiagnosticCode::RuntimeCandidateLimit.message();
+    assert!(
+        message.contains("discovery limit") && message.contains("unchecked"),
+        "the message must cover both the candidate check and selected root limits: {message}"
+    );
+}
+
+#[test]
 fn scan_runtime_budgets_charge_only_issued_names_calls_and_candidate_attempts() {
     let mut budget = DiscoveryBudget::runtime_discovery();
     for _ in 0..64 {
