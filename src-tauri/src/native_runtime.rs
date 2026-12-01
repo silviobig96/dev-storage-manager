@@ -1,19 +1,26 @@
-use dev_storage_application::{ApplicationService, MetadataProviderRunner, MetadataScanRunner};
+use dev_storage_application::{
+    ApplicationService, MetadataProviderRunner, MetadataRuntimeRunner, MetadataScanRunner,
+};
 use dev_storage_persistence::Database;
 use dev_storage_platform::{MacOsAdapter, PlatformAdapter};
 use std::sync::Arc;
 use tauri::Manager;
 
 pub(crate) fn application_service(database: Database) -> ApplicationService<MacOsAdapter> {
+    let caches = Arc::new(MetadataProviderRunner::new(
+        MacOsAdapter.provider_discovery(),
+        MacOsAdapter.scan_filesystem(),
+    ));
     ApplicationService::new_with_scan_runner(
         MacOsAdapter,
         database,
         Arc::new(MetadataScanRunner::new(MacOsAdapter.scan_filesystem())),
     )
-    .with_developer_tools_scan_runner(Arc::new(MetadataProviderRunner::new(
-        MacOsAdapter.provider_discovery(),
-        MacOsAdapter.scan_filesystem(),
-    )))
+    .with_developer_tools_scan_runner(caches.clone())
+    .with_provider_scan_runners(
+        caches,
+        Arc::new(MetadataRuntimeRunner::new(MacOsAdapter.runtime_discovery())),
+    )
 }
 
 /// Request cancellation/publication stop without preventing exit or joining I/O.

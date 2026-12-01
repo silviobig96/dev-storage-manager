@@ -3,6 +3,7 @@ mod geometry;
 mod interaction;
 mod provider_smoke;
 mod provider_ui;
+mod runtime_smoke;
 mod scan_smoke;
 mod scan_ui;
 mod scanner;
@@ -30,6 +31,7 @@ pub enum NativeCase {
     ProviderAcl,
     ScopedProviderAcl,
     ProviderSmoke,
+    RuntimeSmoke,
     ProviderUi,
     ScanSmoke,
     ScanUi,
@@ -65,6 +67,7 @@ struct Fixture {
     provider_runner: Option<Arc<crate::scans::tests::CountedProviderRunner>>,
     runtime_runner: Option<Arc<crate::scans::tests::scoped_provider::CountedRuntimeRunner>>,
     smoke: Option<Arc<provider_smoke::Smoke>>,
+    runtime_smoke: Option<Arc<runtime_smoke::Smoke>>,
     provider_ui: Option<Arc<provider_ui::ProviderUi>>,
     ui_runner: Option<Arc<scan_ui::UiRunner>>,
     database_path: PathBuf,
@@ -106,12 +109,13 @@ pub fn main() {
         Some("provider-acl") => NativeCase::ProviderAcl,
         Some("scoped-provider-acl") => NativeCase::ScopedProviderAcl,
         Some("provider-ui") => NativeCase::ProviderUi,
+        Some("runtime-smoke") => NativeCase::RuntimeSmoke,
         Some("provider-smoke") => NativeCase::ProviderSmoke,
         Some("scan-smoke") => NativeCase::ScanSmoke,
         Some("scan-ui") => NativeCase::ScanUi,
         _ => {
             eprintln!(
-                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scoped-provider-acl|provider-smoke|provider-ui|scan-smoke|scan-ui"
+                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scoped-provider-acl|runtime-smoke|provider-smoke|provider-ui|scan-smoke|scan-ui"
             );
             std::process::exit(2);
         }
@@ -128,7 +132,10 @@ pub fn main() {
 pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("dsm-native-acceptance-");
-    let directory = if matches!(case, NativeCase::ProviderSmoke | NativeCase::ProviderUi) {
+    let directory = if matches!(
+        case,
+        NativeCase::RuntimeSmoke | NativeCase::ProviderSmoke | NativeCase::ProviderUi
+    ) {
         builder.tempdir_in("/private/tmp")
     } else {
         builder.tempdir()
@@ -136,6 +143,9 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     .map_err(transport)?;
     let smoke = matches!(case, NativeCase::ProviderSmoke)
         .then(|| provider_smoke::Smoke::build(directory.path()).map(Arc::new))
+        .transpose()?;
+    let runtime_smoke = matches!(case, NativeCase::RuntimeSmoke)
+        .then(|| runtime_smoke::Smoke::build(directory.path()).map(Arc::new))
         .transpose()?;
     let provider_ui = matches!(case, NativeCase::ProviderUi)
         .then(|| provider_ui::ProviderUi::build(directory.path()).map(Arc::new))
@@ -194,10 +204,14 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         (Some(caches), Some(runtimes)) => {
             service.with_provider_scan_runners(caches.clone(), runtimes.clone())
         }
+        _ if runtime_smoke.is_some() => service.with_provider_scan_runners(
+            Arc::new(crate::scans::tests::CountedProviderRunner::default()),
+            runtime_smoke.as_ref().unwrap().clone(),
+        ),
         _ => service,
     });
     let workspace_count = match case {
-        NativeCase::ProviderSmoke => 0,
+        NativeCase::ProviderSmoke | NativeCase::RuntimeSmoke => 0,
         NativeCase::ProviderUi => 1,
         _ => 12,
     };
@@ -277,6 +291,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         provider_runner,
         runtime_runner,
         smoke,
+        runtime_smoke,
         provider_ui,
         ui_runner,
         database_path,
@@ -302,6 +317,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
                         | NativeCase::ScopedProviderAcl => acl::run(&fixture, case).await,
                         NativeCase::InheritedLayout => geometry::run(&fixture).await,
                         NativeCase::ProviderUi => provider_ui::run(&fixture).await,
+                        NativeCase::RuntimeSmoke => runtime_smoke::run(&fixture).await,
                         NativeCase::ProviderSmoke => provider_smoke::run(&fixture).await,
                         NativeCase::ScanSmoke => scan_smoke::run(&fixture).await,
                         NativeCase::ScanUi => scan_ui::run(&fixture).await,

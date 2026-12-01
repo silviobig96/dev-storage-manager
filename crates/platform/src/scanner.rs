@@ -34,3 +34,39 @@ impl dev_storage_core::scanner::ProviderDiscovery for UnsupportedFilesystem {
         ))
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+impl dev_storage_core::scanner::RuntimeDiscovery for UnsupportedFilesystem {
+    fn discover(
+        &self,
+        control: &dev_storage_core::scanner::ScanControl,
+        _: &mut dev_storage_core::scanner::DiscoveryBudget,
+        diagnostics: &mut dev_storage_core::scanner::ScanDiagnostics,
+    ) -> dev_storage_core::scanner::RuntimeDiscoveryReport {
+        use dev_storage_core::{providers::*, scanner::*};
+        let mut stop_reason = control.checkpoint().err();
+        let locations = RuntimeLayout::ALL.map(|layout| {
+            let outcome = if stop_reason.is_some() {
+                RuntimeLocationOutcome::NotAttempted
+            } else {
+                stop_reason = diagnostics
+                    .record_runtime_layout(
+                        layout,
+                        ScanDiagnosticCode::UnsupportedFilesystem,
+                        DiagnosticSeverity::Warning,
+                    )
+                    .err();
+                RuntimeLocationOutcome::Unavailable
+            };
+            RuntimeDiscoveryLocation {
+                outcome,
+                counts: RuntimeLocationCounts::default(),
+            }
+        });
+        RuntimeDiscoveryReport {
+            locations,
+            proofs: vec![],
+            stop_reason,
+        }
+    }
+}

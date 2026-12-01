@@ -123,3 +123,171 @@ pub fn project_runtime_progress(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fixture_tests;
+
+pub struct MetadataRuntimeRunner {
+    discovery: Box<dyn RuntimeDiscovery>,
+}
+impl MetadataRuntimeRunner {
+    pub fn new(discovery: Box<dyn RuntimeDiscovery>) -> Self {
+        Self { discovery }
+    }
+}
+fn failed_runtime_scan(
+    progress: ScanProgress,
+    rows: NodeRuntimesResult,
+    failure: ScanFailure,
+) -> (ScanReport, NodeRuntimesResult) {
+    (
+        ScanReport {
+            progress,
+            state: ScanState::Error,
+            stop_reason: None,
+            failure: Some(failure),
+        },
+        rows,
+    )
+}
+
+impl NodeRuntimesScanRunner for MetadataRuntimeRunner {
+    fn run(
+        &self,
+        mode: ScanMode,
+        control: &ScanControl,
+        publish: &mut dyn FnMut(ScanProgress, NodeRuntimesResult),
+    ) -> (ScanReport, NodeRuntimesResult) {
+        let limits = ScanLimits::for_mode(mode);
+        let mut rows = NodeRuntimesResult::pending();
+        let mut diagnostics = match ScanDiagnostics::new(limits) {
+            Ok(diagnostics) => diagnostics,
+            Err(failure) => {
+                return failed_runtime_scan(discovery_progress(0, vec![]), rows, failure)
+            }
+        };
+        let mut budget = DiscoveryBudget::runtime_discovery();
+        let found = self
+            .discovery
+            .discover(control, &mut budget, &mut diagnostics);
+        let mut limited = false;
+        for (layout, location) in RuntimeLayout::ALL.into_iter().zip(found.locations) {
+            limited |= location.outcome == RuntimeLocationOutcome::Limited;
+            rows.set_location(layout, location.outcome, location.counts);
+        }
+        let attempts = budget.cursor_attempts();
+        let invalid = ScanFailure {
+            code: ScanErrorCode::InvalidRequest,
+        };
+        for proof in &found.proofs {
+            if !rows.update(validate_runtime_observation(
+                proof,
+                &RuntimeObservation::NotAttempted,
+            )) {
+                return failed_runtime_scan(
+                    discovery_progress(attempts, diagnostics.snapshot()),
+                    rows,
+                    invalid,
+                );
+            }
+        }
+        if let Some(reason) = found.stop_reason {
+            control.request_stop(reason);
+        }
+        if found.proofs.is_empty() || control.checkpoint().is_err() {
+            let stop_reason = control
+                .checkpoint()
+                .err()
+                .map(|r| diagnostics.record_stop(r));
+            let state = match stop_reason {
+                Some(StopReason::Cancelled) => ScanState::Cancelled,
+                Some(_) => ScanState::Partial,
+                None if limited => ScanState::Partial,
+                None if rows
+                    .managers()
+                    .iter()
+                    .any(RuntimeManagerResult::has_scope_gap) =>
+                {
+                    ScanState::Error
+                }
+                None => ScanState::Completed,
+            };
+            let progress = discovery_progress(attempts, diagnostics.snapshot());
+            return (
+                ScanReport {
+                    progress,
+                    state,
+                    stop_reason,
+                    failure: None,
+                },
+                rows,
+            );
+        }
+
+        let mut last = (
+            discovery_progress(attempts, diagnostics.snapshot()),
+            rows.clone(),
+        );
+        publish(last.0.clone(), last.1.clone());
+        let roots = found.proofs.into_iter().map(ScanRoot::Runtime).collect();
+        let report = scan_roots_with_diagnostics(
+            roots,
+            limits,
+            self.discovery.as_ref(),
+            control,
+            attempts,
+            diagnostics,
+            &mut |update| match project_runtime_progress(&rows, update) {
+                Ok(value) => {
+                    last = value;
+                    publish(last.0.clone(), last.1.clone());
+                }
+                Err(RuntimeProjectionError::Stopped(reason)) => {
+                    control.request_stop(reason);
+                }
+                Err(RuntimeProjectionError::InvalidScope) => {}
+            },
+        );
+        let issued = report.progress.entry_attempts;
+        let (progress, rows) = match project_runtime_progress(&rows, report.progress) {
+            Ok(value) => value,
+            Err(error) => {
+                // Never publish the metrics of a rejected projection. Keep the
+                // last validated rows and include every already issued attempt.
+                last.0.entry_attempts = issued;
+                if last.0.coverage != Coverage::Unavailable {
+                    last.0.coverage = Coverage::Partial;
+                    last.0.metrics.mark_scope_gap();
+                }
+                return match error {
+                    RuntimeProjectionError::InvalidScope => {
+                        failed_runtime_scan(last.0, last.1, invalid)
+                    }
+                    RuntimeProjectionError::Stopped(reason) => (
+                        ScanReport {
+                            progress: last.0,
+                            state: ScanState::Partial,
+                            stop_reason: Some(control.request_stop(reason)),
+                            failure: None,
+                        },
+                        last.1,
+                    ),
+                };
+            }
+        };
+        let state = match report.state {
+            ScanState::Completed if progress.coverage == Coverage::Partial => ScanState::Partial,
+            ScanState::Error if limited && report.failure.is_none() => ScanState::Partial,
+            other => other,
+        };
+        (
+            ScanReport {
+                progress,
+                state,
+                stop_reason: report.stop_reason,
+                failure: report.failure,
+            },
+            rows,
+        )
+    }
+}

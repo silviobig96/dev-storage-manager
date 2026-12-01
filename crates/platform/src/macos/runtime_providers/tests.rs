@@ -244,6 +244,10 @@ pub(super) fn candidate_storage(states: &[super::LayoutState; 5]) {
     });
 }
 
+pub(in super::super) fn candidate_storage_bytes() -> (usize, usize) {
+    BREAKDOWN.with_borrow(|b| (b.candidate_bytes, b.reserved_candidate_bytes))
+}
+
 fn print_receipt(
     label: &str,
     mode: ScanMode,

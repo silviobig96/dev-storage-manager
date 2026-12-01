@@ -11,21 +11,12 @@ use std::{
     os::fd::{AsRawFd, RawFd},
     sync::Mutex,
 };
+use RuntimeDiscoveryLocation as Location;
 use RuntimeLocationOutcome as Outcome;
 use ScanDiagnosticCode as Code;
 
 #[derive(Default)]
 pub(super) struct NativeRuntimeProviders(NativeProviders);
-
-pub(super) struct Location {
-    pub(super) outcome: Outcome,
-    pub(super) counts: RuntimeLocationCounts,
-}
-pub(super) struct RuntimeDiscoveryReport {
-    pub(super) locations: [Location; 5],
-    pub(super) proofs: Vec<RuntimeRootProof>,
-    pub(super) stop_reason: Option<StopReason>,
-}
 
 struct Meter<'a, 'b> {
     control: &'a dyn ScanIoControl,
@@ -352,7 +343,7 @@ fn candidate_failure(row: &mut Location, code: Code) {
 
 impl NativeRuntimeProviders {
     #[cfg(test)]
-    fn fixture(path: std::path::PathBuf) -> Self {
+    pub(super) fn fixture(path: std::path::PathBuf) -> Self {
         Self(NativeProviders::fixture(path))
     }
     #[cfg(test)]
@@ -591,6 +582,17 @@ fn finish_layouts(
         }
     }
     Ok(())
+}
+
+impl RuntimeDiscovery for NativeRuntimeProviders {
+    fn discover(
+        &self,
+        control: &ScanControl,
+        budget: &mut DiscoveryBudget,
+        diagnostics: &mut ScanDiagnostics,
+    ) -> RuntimeDiscoveryReport {
+        self.discover_with_diagnostics(control, budget, diagnostics)
+    }
 }
 
 impl ScanFilesystem for NativeRuntimeProviders {

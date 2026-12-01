@@ -5,7 +5,10 @@ use dev_storage_core::workspaces::{AvailabilityObservation, ValidatedWorkspace, 
 use dev_storage_core::Platform;
 pub use macos::MacOsAdapter;
 #[cfg(all(test, target_os = "macos"))]
-pub use macos::{fixture_provider_adapters, fixture_scan_receipt};
+pub use macos::{
+    fixture_provider_adapters, fixture_runtime_adapter, fixture_runtime_scan_receipt,
+    fixture_scan_receipt, RuntimeFixtureReceipt,
+};
 use std::path::Path;
 
 pub trait PlatformAdapter: Send + Sync {

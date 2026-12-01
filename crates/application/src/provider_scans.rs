@@ -275,4 +275,4 @@ impl DeveloperToolsScanRunner for MetadataProviderRunner {
 mod tests;
 
 mod runtimes;
-pub use runtimes::{project_runtime_progress, RuntimeProjectionError};
+pub use runtimes::{project_runtime_progress, MetadataRuntimeRunner, RuntimeProjectionError};

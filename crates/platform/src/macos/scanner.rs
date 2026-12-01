@@ -986,7 +986,18 @@ pub(super) mod tests {
     pub(in super::super) fn disable_event_trace() {
         TRACE_EVENTS.with(|enabled| enabled.set(false));
     }
+    type Observer = Box<dyn FnMut(&Event)>;
+    thread_local! { static OBSERVER: std::cell::RefCell<Option<Observer>> = const { std::cell::RefCell::new(None) }; }
+    pub(in super::super) fn observe_events(observer: impl FnMut(&Event) + 'static) {
+        disable_event_trace();
+        OBSERVER.with_borrow_mut(|slot| *slot = Some(Box::new(observer)));
+    }
     pub(super) fn record(event: Event) {
+        OBSERVER.with_borrow_mut(|slot| {
+            if let Some(observe) = slot {
+                observe(&event);
+            }
+        });
         if TRACE_EVENTS.with(|enabled| enabled.get()) {
             EVENTS.with(|events| events.borrow_mut().push(event));
         }

@@ -72,16 +72,21 @@ impl PlatformAdapter for MacOsAdapter {
 #[path = "macos/providers.rs"]
 mod providers;
 
-// Isolated until the scoped IPC authority checkpoint permits production wiring.
 #[cfg(target_os = "macos")]
-#[allow(
-    dead_code,
-    reason = "isolated native adapter pending scoped IPC authority verification"
-)]
 #[path = "macos/runtime_providers.rs"]
 mod runtime_providers;
 
 impl MacOsAdapter {
+    pub fn runtime_discovery(&self) -> Box<dyn dev_storage_core::scanner::RuntimeDiscovery> {
+        #[cfg(target_os = "macos")]
+        {
+            Box::new(runtime_providers::NativeRuntimeProviders::default())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Box::new(crate::scanner::UnsupportedFilesystem)
+        }
+    }
     pub fn provider_discovery(&self) -> Box<dyn dev_storage_core::scanner::ProviderDiscovery> {
         #[cfg(target_os = "macos")]
         {
@@ -124,4 +129,67 @@ pub fn fixture_scan_receipt<T>(
     }
     let result = run();
     (result, fds.peak.load(SeqCst), fds.live.load(SeqCst))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub fn fixture_runtime_adapter(
+    home: std::path::PathBuf,
+) -> Box<dyn dev_storage_core::scanner::RuntimeDiscovery> {
+    Box::new(runtime_providers::NativeRuntimeProviders::fixture(home))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub struct RuntimeFixtureReceipt {
+    pub peak_descriptors: usize,
+    pub live_after_return: usize,
+    pub excluded_target_accesses: usize,
+    pub issued_calls: usize,
+    pub candidate_bytes: usize,
+    pub reserved_candidate_bytes: usize,
+}
+
+/// Summarize native events on the single fixture worker without retaining paths or a trace.
+#[cfg(all(test, target_os = "macos"))]
+pub fn fixture_runtime_scan_receipt<T>(
+    hook: Option<Box<dyn FnOnce()>>,
+    excluded_names: &'static [&'static [u8]],
+    excluded_opens: &'static [&'static [u8]],
+    run: impl FnOnce() -> T,
+) -> (T, RuntimeFixtureReceipt) {
+    use scanner::tests::Event;
+    use std::{cell::Cell, rc::Rc};
+    let calls = Rc::new(Cell::new(0));
+    let excluded = Rc::new(Cell::new(0));
+    let (issued, forbidden) = (calls.clone(), excluded.clone());
+    scanner::tests::observe_events(move |event| {
+        let violated = match event {
+            Event::Call => {
+                issued.set(issued.get() + 1);
+                false
+            }
+            Event::OpenAt { name, .. } => {
+                excluded_names.contains(&name.as_slice())
+                    || excluded_opens.contains(&name.as_slice())
+            }
+            Event::MetadataAt { name, .. } => excluded_names.contains(&name.as_slice()),
+            _ => false,
+        };
+        if violated {
+            forbidden.set(forbidden.get() + 1);
+        }
+    });
+    let (result, peak_descriptors, live_after_return) = fixture_scan_receipt(hook, run);
+    let (candidate_bytes, reserved_candidate_bytes) =
+        runtime_providers::tests::candidate_storage_bytes();
+    (
+        result,
+        RuntimeFixtureReceipt {
+            peak_descriptors,
+            live_after_return,
+            excluded_target_accesses: excluded.get(),
+            issued_calls: calls.get(),
+            candidate_bytes,
+            reserved_candidate_bytes,
+        },
+    )
 }

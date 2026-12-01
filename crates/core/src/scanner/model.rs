@@ -311,6 +311,27 @@ pub trait ScanIoControl: Send + Sync {
     fn checkpoint(&self) -> Result<(), StopReason>;
 }
 
+/// Discovery and anchor validation for one fixed runtime catalog.
+pub trait RuntimeDiscovery: ScanFilesystem {
+    fn discover(
+        &self,
+        control: &super::ScanControl,
+        budget: &mut DiscoveryBudget,
+        diagnostics: &mut super::ScanDiagnostics,
+    ) -> RuntimeDiscoveryReport;
+}
+
+pub struct RuntimeDiscoveryLocation {
+    pub outcome: crate::providers::RuntimeLocationOutcome,
+    pub counts: crate::providers::RuntimeLocationCounts,
+}
+
+pub struct RuntimeDiscoveryReport {
+    pub locations: [RuntimeDiscoveryLocation; 5],
+    pub proofs: Vec<RuntimeRootProof>,
+    pub stop_reason: Option<StopReason>,
+}
+
 /// Metadata-only platform boundary; names never leave Rust. Root acquisition
 /// uses at most three simultaneous descriptors and returns one supported,
 /// authorized directory cursor. The engine closes prior roots before anchoring.
