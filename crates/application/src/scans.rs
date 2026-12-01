@@ -1,4 +1,4 @@
-use crate::ApplicationService;
+use crate::{ApplicationService, DeveloperToolsScanRunner};
 use dev_storage_core::{
     scanner::*,
     workspaces::{StoredWorkspace, WorkspaceRecord},
@@ -25,8 +25,39 @@ fn unix_millis() -> Result<DecimalQuantity, ScanFailure> {
         .ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))
 }
 
+#[derive(PartialEq, Eq)]
+enum ScanIntent {
+    Workspace(ScanRequest),
+    DeveloperTools(DeveloperToolsScanRequest),
+}
+impl ScanIntent {
+    fn request_id(&self) -> &ScanRequestId {
+        match self {
+            Self::Workspace(r) => &r.request_id,
+            Self::DeveloperTools(r) => &r.request_id,
+        }
+    }
+    fn expected_epoch(&self) -> &ScanEpoch {
+        match self {
+            Self::Workspace(r) => &r.expected_epoch,
+            Self::DeveloperTools(r) => &r.expected_epoch,
+        }
+    }
+    fn mode(&self) -> ScanMode {
+        match self {
+            Self::Workspace(r) => r.mode,
+            Self::DeveloperTools(r) => r.mode,
+        }
+    }
+}
+
+enum Worker {
+    Workspace(Arc<dyn ScanRunner>),
+    DeveloperTools(Arc<dyn DeveloperToolsScanRunner>),
+}
+
 struct Session {
-    request: ScanRequest,
+    request: ScanIntent,
     snapshot: ScanSnapshot,
     control: Arc<ScanControl>,
     publication_limited: bool,
@@ -53,6 +84,7 @@ struct Shared {
 pub(crate) struct ScanCoordinator {
     shared: Arc<Shared>,
     runner: Option<Arc<dyn ScanRunner>>,
+    provider_runner: Option<Arc<dyn DeveloperToolsScanRunner>>,
     #[cfg(test)]
     fail_spawn: bool,
     #[cfg(test)]
@@ -76,6 +108,7 @@ impl ScanCoordinator {
                 changed: std::sync::Condvar::new(),
             }),
             runner,
+            provider_runner: None,
             #[cfg(test)]
             fail_spawn: false,
             #[cfg(test)]
@@ -197,7 +230,7 @@ fn empty_metrics() -> ScanMetrics {
     }
 }
 fn initial(
-    request: &ScanRequest,
+    request: &ScanIntent,
     roots: &[StoredWorkspace],
     epoch: ScanEpoch,
     generation: u64,
@@ -205,9 +238,9 @@ fn initial(
     Ok(ScanSnapshot {
         session_id: ScanSessionId::new(&epoch, generation)
             .map_err(|_| failure(ScanErrorCode::ResourceUnavailable))?,
-        request_id: request.request_id.clone(),
+        request_id: request.request_id().clone(),
         epoch,
-        mode: request.mode,
+        mode: request.mode(),
         state: ScanState::Validating,
         revision: DecimalQuantity(1),
         started_at: unix_millis()?,
@@ -228,6 +261,8 @@ fn initial(
                 covered_by_workspace_ids: vec![],
             })
             .collect(),
+        developer_tools: matches!(request, ScanIntent::DeveloperTools(_))
+            .then(DeveloperToolsResult::pending),
         metrics: empty_metrics(),
         coverage: Coverage::Unavailable,
         protection: measurement_protection(),
@@ -248,6 +283,9 @@ fn incomplete(snapshot: &mut ScanSnapshot, cancelled: bool) {
         snapshot.coverage = Coverage::Partial;
     }
     partial_metrics(&mut snapshot.metrics);
+    if let Some(tools) = &mut snapshot.developer_tools {
+        tools.mark_incomplete();
+    }
     for row in &mut snapshot.workspaces {
         if row.state == WorkspaceScanState::Unavailable {
             continue;
@@ -341,9 +379,14 @@ fn live_fits(snapshot: &ScanSnapshot) -> bool {
     }
     true
 }
-fn replace_progress(candidate: &mut ScanSnapshot, progress: ScanProgress) -> bool {
+fn replace_progress(
+    candidate: &mut ScanSnapshot,
+    progress: ScanProgress,
+    tools: Option<DeveloperToolsResult>,
+) -> bool {
     let limits = ScanLimits::for_mode(candidate.mode);
-    if progress.workspaces.len() != candidate.workspaces.len()
+    if tools.is_some() != candidate.developer_tools.is_some()
+        || progress.workspaces.len() != candidate.workspaces.len()
         || progress
             .workspaces
             .iter()
@@ -357,6 +400,7 @@ fn replace_progress(candidate: &mut ScanSnapshot, progress: ScanProgress) -> boo
     {
         return false;
     }
+    candidate.developer_tools = tools;
     candidate.workspaces = progress.workspaces;
     candidate.metrics = progress.metrics;
     candidate.coverage = progress.coverage;
@@ -365,7 +409,12 @@ fn replace_progress(candidate: &mut ScanSnapshot, progress: ScanProgress) -> boo
     true
 }
 
-fn publish(shared: &Shared, id: &ScanSessionId, progress: ScanProgress) {
+fn publish(
+    shared: &Shared,
+    id: &ScanSessionId,
+    progress: ScanProgress,
+    tools: Option<DeveloperToolsResult>,
+) {
     let mut state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
     if state.shutdown {
         return;
@@ -381,8 +430,13 @@ fn publish(shared: &Shared, id: &ScanSessionId, progress: ScanProgress) {
         return;
     }
     let mut candidate = session.snapshot.clone();
-    let valid = replace_progress(&mut candidate, progress);
-    if candidate.workspaces.iter().any(|r| r.metrics.is_some()) {
+    let valid = replace_progress(&mut candidate, progress, tools);
+    if candidate.workspaces.iter().any(|r| r.metrics.is_some())
+        || candidate
+            .developer_tools
+            .as_ref()
+            .is_some_and(|tools| tools.variants().iter().any(|r| r.metrics().is_some()))
+    {
         candidate.state = ScanState::Running;
     }
     if let Err(reason) = session.control.checkpoint() {
@@ -402,7 +456,7 @@ fn publish(shared: &Shared, id: &ScanSessionId, progress: ScanProgress) {
 fn finish(
     shared: &Shared,
     id: &ScanSessionId,
-    report: Result<ScanReport, Box<dyn std::any::Any + Send>>,
+    report: Result<(ScanReport, Option<DeveloperToolsResult>), Box<dyn std::any::Any + Send>>,
     reservation: crate::activity::ScanReservation,
 ) {
     let mut state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -414,15 +468,16 @@ fn finish(
         {
             let mut candidate = session.snapshot.clone();
             let (report_state, report_failure) = match report {
-                Ok(report) => {
+                Ok((report, tools)) => {
                     if let Some(reason) = report.stop_reason {
                         session.control.request_stop(reason);
                     }
-                    let initialization_failed =
-                        report.failure.is_some() && report.progress.workspaces.is_empty();
+                    let initialization_failed = tools.is_none()
+                        && report.failure.is_some()
+                        && report.progress.workspaces.is_empty();
                     if !session.publication_limited
                         && !initialization_failed
-                        && (!replace_progress(&mut candidate, report.progress)
+                        && (!replace_progress(&mut candidate, report.progress, tools)
                             || !live_fits(&candidate))
                     {
                         session.publication_limited = true;
@@ -546,36 +601,14 @@ impl<A: PlatformAdapter> ApplicationService<A> {
             scans: ScanCoordinator::new(Some(runner)),
         }
     }
-    pub fn start_scan(&self, request: ScanRequest) -> Result<ScanSnapshot, ScanFailure> {
-        let mut state = self
-            .scans
-            .shared
-            .state
-            .lock()
-            .map_err(|_| failure(ScanErrorCode::ApplicationUnavailable))?;
-        if state.shutdown {
-            return Err(failure(ScanErrorCode::ApplicationUnavailable));
-        }
-        if let Some(session) = state
-            .retained
-            .as_mut()
-            .filter(|s| s.request.request_id == request.request_id)
-        {
-            if session.request != request {
-                return Err(failure(ScanErrorCode::RequestConflict));
-            }
-            refresh_stop(session);
-            return Ok(session.snapshot.clone());
-        }
-        if request.expected_epoch != state.epoch()? {
-            return Err(failure(ScanErrorCode::StaleEpoch));
-        }
-        let runner = self
-            .scans
-            .runner
-            .clone()
-            .ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))?;
-        let reservation = self.activity.try_scan()?;
+    pub fn with_developer_tools_scan_runner(
+        mut self,
+        runner: Arc<dyn DeveloperToolsScanRunner>,
+    ) -> Self {
+        self.scans.provider_runner = Some(runner);
+        self
+    }
+    fn resolve_roots(&self, request: &ScanRequest) -> Result<Vec<StoredWorkspace>, ScanFailure> {
         let limits = ScanLimits::for_mode(request.mode);
         if request.workspace_ids.is_empty() {
             return Err(failure(ScanErrorCode::ScopeEmpty));
@@ -588,7 +621,6 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         if ids.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(failure(ScanErrorCode::InvalidRequest));
         }
-        let control = self.scans.control(request.mode);
         let roots = self
             .database
             .lock()
@@ -602,6 +634,57 @@ impl<A: PlatformAdapter> ApplicationService<A> {
             return Err(failure(ScanErrorCode::WorkspaceDisabled));
         }
         check_scope(&roots, limits)?;
+        Ok(roots)
+    }
+    pub fn start_scan(&self, request: ScanRequest) -> Result<ScanSnapshot, ScanFailure> {
+        self.start_intent(ScanIntent::Workspace(request))
+    }
+    pub fn start_developer_tools_scan(
+        &self,
+        request: DeveloperToolsScanRequest,
+    ) -> Result<ScanSnapshot, ScanFailure> {
+        self.start_intent(ScanIntent::DeveloperTools(request))
+    }
+    fn start_intent(&self, request: ScanIntent) -> Result<ScanSnapshot, ScanFailure> {
+        let mut state = self
+            .scans
+            .shared
+            .state
+            .lock()
+            .map_err(|_| failure(ScanErrorCode::ApplicationUnavailable))?;
+        if state.shutdown {
+            return Err(failure(ScanErrorCode::ApplicationUnavailable));
+        }
+        if let Some(session) = state
+            .retained
+            .as_mut()
+            .filter(|s| s.request.request_id() == request.request_id())
+        {
+            if session.request != request {
+                return Err(failure(ScanErrorCode::RequestConflict));
+            }
+            refresh_stop(session);
+            return Ok(session.snapshot.clone());
+        }
+        if request.expected_epoch() != &state.epoch()? {
+            return Err(failure(ScanErrorCode::StaleEpoch));
+        }
+        let runner = match &request {
+            ScanIntent::Workspace(_) => self.scans.runner.clone().map(Worker::Workspace),
+            ScanIntent::DeveloperTools(_) => self
+                .scans
+                .provider_runner
+                .clone()
+                .map(Worker::DeveloperTools),
+        }
+        .ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))?;
+        let reservation = self.activity.try_scan()?;
+        let mode = request.mode();
+        let control = self.scans.control(mode);
+        let roots = match &request {
+            ScanIntent::Workspace(r) => self.resolve_roots(r)?,
+            ScanIntent::DeveloperTools(_) => vec![],
+        };
         let generation = state
             .generation
             .checked_add(1)
@@ -620,14 +703,23 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         let shared = self.scans.shared.clone();
         let worker_control = control.clone();
         let id = snapshot.session_id.clone();
-        let mode = request.mode;
         let worker = self
             .scans
             .spawn(move || {
-                let report = catch_unwind(AssertUnwindSafe(|| {
-                    runner.run(roots, mode, &worker_control, &mut |progress| {
-                        publish(&shared, &id, progress)
-                    })
+                let report = catch_unwind(AssertUnwindSafe(|| match runner {
+                    Worker::Workspace(runner) => {
+                        let report = runner.run(roots, mode, &worker_control, &mut |progress| {
+                            publish(&shared, &id, progress, None)
+                        });
+                        (report, None)
+                    }
+                    Worker::DeveloperTools(runner) => {
+                        let (report, tools) =
+                            runner.run(mode, &worker_control, &mut |progress, tools| {
+                                publish(&shared, &id, progress, Some(tools))
+                            });
+                        (report, Some(tools))
+                    }
                 }));
                 finish(&shared, &id, report, reservation);
             })

@@ -1,5 +1,9 @@
 use super::MeasurementProtection;
-use crate::providers::{ProviderMarker, ProviderRootId};
+use super::SafetyLevel;
+use crate::providers::{
+    catalog, validate_provider_observation, ProviderMarker, ProviderObservation, ProviderOutcome,
+    ProviderResult, ProviderRootId,
+};
 use crate::workspaces::{StoredWorkspace, WorkspaceId};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -376,6 +380,73 @@ pub struct ScanRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeveloperToolsScanRequest {
+    pub request_id: ScanRequestId,
+    pub expected_epoch: ScanEpoch,
+    pub mode: ScanMode,
+}
+
+/// Each slot belongs to its catalog variant, even before any probes finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeveloperToolsResult {
+    variants: [ProviderResult; 5],
+}
+
+impl DeveloperToolsResult {
+    pub fn pending() -> Self {
+        Self {
+            variants: std::array::from_fn(|index| {
+                validate_provider_observation(&ProviderObservation {
+                    root_id: catalog()[index].root_id,
+                    outcome: ProviderOutcome::NotAttempted,
+                    evidence: None,
+                    metrics: None,
+                    coverage: Coverage::Unavailable,
+                    proposed_protection: SafetyLevel::Protected,
+                    covered_by_root_ids: vec![],
+                })
+            }),
+        }
+    }
+
+    pub fn update(&mut self, row: ProviderResult) {
+        let index = row.root_id() as usize;
+        self.variants[index] = row;
+    }
+
+    pub fn variants(&self) -> &[ProviderResult; 5] {
+        &self.variants
+    }
+
+    /// A stopped measurement retains observed facts with incomplete coverage.
+    pub fn mark_incomplete(&mut self) {
+        for row in &mut self.variants {
+            let Some(mut metrics) = row.metrics().cloned() else {
+                continue;
+            };
+            metrics.logical_coverage = Coverage::Partial;
+            metrics.unmeasured_bytes = None;
+            if metrics.allocation_measured_files.0 == 0 {
+                metrics.allocated_coverage = Coverage::Unavailable;
+                metrics.observed_allocated_bytes = None;
+            } else {
+                metrics.allocated_coverage = Coverage::Partial;
+            }
+            *row = validate_provider_observation(&ProviderObservation {
+                root_id: row.root_id(),
+                outcome: row.outcome(),
+                evidence: row.evidence().first().copied(),
+                metrics: Some(metrics),
+                coverage: Coverage::Partial,
+                proposed_protection: row.proposed_protection(),
+                covered_by_root_ids: row.covered_by_root_ids().to_vec(),
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStatus {
     pub epoch: ScanEpoch,
@@ -431,7 +502,7 @@ pub struct WorkspaceScanResult {
     pub covered_by_workspace_ids: Vec<WorkspaceId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanSnapshot {
     pub session_id: ScanSessionId,
@@ -450,6 +521,8 @@ pub struct ScanSnapshot {
     /// Issued cursor next_entry calls, including EOF/failure; not measured objects.
     pub entry_attempts: DecimalQuantity,
     pub workspaces: Vec<WorkspaceScanResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_tools: Option<DeveloperToolsResult>,
     pub metrics: ScanMetrics,
     pub coverage: Coverage,
     pub protection: MeasurementProtection,
@@ -1051,7 +1124,26 @@ mod tests {
             "protection": {"safetyLevel": "protected", "policyVersion": "scanner-measurement-v1", "allowedActions": [], "reclaimability": "unknown"},
             "diagnostics": [{"workspaceId": "1", "code": "root_too_broad", "severity": "warning", "count": "1", "message": "Choose a narrower workspace folder to scan."}]
         });
-        let mut snapshot: ScanSnapshot = serde_json::from_value(json.clone()).unwrap();
+        let mut snapshot = ScanSnapshot {
+            session_id: serde_json::from_value(json["sessionId"].clone()).unwrap(),
+            request_id: serde_json::from_value(json["requestId"].clone()).unwrap(),
+            epoch: serde_json::from_value(json["epoch"].clone()).unwrap(),
+            mode: serde_json::from_value(json["mode"].clone()).unwrap(),
+            state: serde_json::from_value(json["state"].clone()).unwrap(),
+            revision: serde_json::from_value(json["revision"].clone()).unwrap(),
+            started_at: serde_json::from_value(json["startedAt"].clone()).unwrap(),
+            finished_at: serde_json::from_value(json["finishedAt"].clone()).unwrap(),
+            worker_active: serde_json::from_value(json["workerActive"].clone()).unwrap(),
+            stop_reason: serde_json::from_value(json["stopReason"].clone()).unwrap(),
+            failure: serde_json::from_value(json["failure"].clone()).unwrap(),
+            entry_attempts: serde_json::from_value(json["entryAttempts"].clone()).unwrap(),
+            workspaces: serde_json::from_value(json["workspaces"].clone()).unwrap(),
+            metrics: serde_json::from_value(json["metrics"].clone()).unwrap(),
+            coverage: serde_json::from_value(json["coverage"].clone()).unwrap(),
+            diagnostics: serde_json::from_value(json["diagnostics"].clone()).unwrap(),
+            protection: super::super::measurement_protection(),
+            developer_tools: None,
+        };
         assert_eq!(serde_json::to_value(&snapshot).unwrap(), json);
         snapshot.metrics.observed_allocated_bytes = Some(DecimalQuantity(0));
         snapshot.metrics.unmeasured_bytes = Some(DecimalQuantity(0));

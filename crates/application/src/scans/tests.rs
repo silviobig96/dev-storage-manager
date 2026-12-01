@@ -1209,3 +1209,5 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
     assert!(serde_json::to_vec(&terminal).unwrap().len() <= 131_072);
     assert!(service.reserve_workspace_change().is_ok());
 }
+
+mod provider_scans;

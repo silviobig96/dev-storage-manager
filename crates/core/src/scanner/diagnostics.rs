@@ -220,6 +220,7 @@ mod tests {
             stop_reason: None,
             failure: None,
             entry_attempts: DecimalQuantity(0),
+            developer_tools: None,
             workspaces: vec![WorkspaceScanResult {
                 workspace_id: WorkspaceId::try_from(7).unwrap(),
                 display_name: "synthetic".into(),
@@ -259,9 +260,9 @@ mod tests {
         assert!(encoded.len() < 131_072);
         assert_eq!(guard.check_terminal(encoded.len()), Ok(()));
         assert_eq!(guard.check_terminal(131_073), Err(StopReason::ResultLimit));
-        let decoded: ScanSnapshot = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(decoded.state, ScanState::Partial);
-        assert_eq!(decoded.stop_reason, Some(StopReason::ResultLimit));
+        let decoded: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded["state"], "partial");
+        assert_eq!(decoded["stopReason"], "result_limit");
     }
 
     // Catches duplicate grouping keys for a terminal event and wrapping group counts.
