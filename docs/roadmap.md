@@ -65,10 +65,11 @@ Implement bounded quick-scan coordination, explicit deep-scan requests, cancella
 
 ## Phase 04 — Developer Storage Providers
 
-**04.1 design and plan proposed for review.** Provider implementation awaits
-review of the
-[JavaScript caches specification](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md)
-and [implementation plan](superpowers/plans/2026-11-30-phase-04-1-javascript-providers.md).
+**04.1 implemented. Human visual QA is awaiting review.** See the
+[JavaScript caches specification](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md),
+[implementation plan](superpowers/plans/2026-11-30-phase-04-1-javascript-providers.md)
+and [verification record](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md).
+Phase 04.2 has yet to start.
 
 Proposed macOS sequence, subject to validation of each group's artifact and
 safety boundaries:

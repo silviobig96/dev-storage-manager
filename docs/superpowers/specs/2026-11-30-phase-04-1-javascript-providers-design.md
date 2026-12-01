@@ -1,12 +1,12 @@
 # Phase 04.1 — Provider Foundation & JavaScript Caches
 
-**Date:** 2026-11-30. **Status:** Proposed for human review. Design only.
+**Date:** 2026-11-30. **Status:** Reviewed and authorized for implementation on 2026-12-01.
 **Base:** `4c336c0e93551db820320b159b9e3b7b21474d94` (merged Phase 03).
 **Branch:** `feat/phase-04-1-javascript-providers`.
 
 This spec details 04.1 only. The [roadmap](../../roadmap.md#phase-04--developer-storage-providers)
 lists the proposed later provider groups. The [plan](../plans/2026-11-30-phase-04-1-javascript-providers.md)
-implements this proposal after review. The
+tracks implementation and verification. The
 [Phase 03 acceptance](../reviews/2026-10-16-phase-03-scanner-core-verification.md#human-acceptance-decision)
 is for development. The three inherited P02 checks are resolved and
 [P03-VOICEOVER](../reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
@@ -52,7 +52,9 @@ folder name identifies a storage layout, never the installed CLI version.
 
 Fixed locations plus typed structure are conservative evidence, not proof of
 contents or origin. The measurement is the indicated payload subtotal within
-the traversal policy. At the first level, the shared engine admits only
+the traversal policy. It does not establish executable installation, installed
+version, recent use, package validity, regeneration or reclaimable space.
+At the first level, the shared engine admits only
 `npm-*` directories for Yarn Classic and matching ordinary archives for modern
 Yarn. Count and label other entries as policy exclusions and never descend
 into them. This excludes Classic's `.tmp` and arbitrary sibling folders.
@@ -190,7 +192,10 @@ Missing supported paths are normal; inaccessible/ambiguous paths, changed
 identities, per-root failures and cutoffs retain successful siblings and explain
 scope. All defaults successfully probed and absent is a successful empty
 discovery with unavailable measurement coverage, not zero bytes or scanner
-failure. On cancellation/time limit, pending variants are `not_attempted` and
+failure. This outcome requires all five probes to finish and report missing.
+A cutoff before the first measurement retains its incomplete or cancelled
+state. Shared identities can produce zero exclusive contribution without an
+empty payload. On cancellation/time limit, pending variants are `not_attempted` and
 any measured prefix remains partial. Emit fixed, grouped diagnostic codes for
 permission, path change, unsupported evidence/layout, bounded sample, cutoff
 and cancellation. No per-entry output or arbitrary provider strings.
@@ -272,14 +277,17 @@ meaningful transitions, never announce each counter sample. Use existing
 semantic tokens and primitives. Render status distinctly for “No supported
 cache found”, “Location found; measurement unavailable”, partial, cancelled,
 and complete within the declared scope. Show coverage per metric, exact
-observed sizes, classified reason and scope exclusions. No combined score,
+observed sizes, classified reason and scope exclusions. Name the concrete
+payload measured and explain that custom, redirected and other layouts are
+outside the checked scope. No combined score,
 chart, fake data, new route or action for reclaiming space.
 
 ## Review decisions and acceptance
 
-Confirm before implementation: the five fixed layouts and their conservative
-evidence, explicit separate scope with no combined total, all-`Protected` policy,
-and one new local-main IPC start. Config parsing, native picker expansion, tool
+The implementation authorization approves the five fixed layouts and their
+conservative evidence, explicit separate scope with no combined total,
+all-`Protected` policy for 04.1 and one new local-main IPC start.
+Config parsing, native picker expansion, tool
 queries, wider discovery and additional eligibility would need separate review.
 
 The plan uses independent npm/Yarn/pnpm fixtures without installing a tool or
@@ -289,4 +297,5 @@ replacement, deduplication, shutdown/cancel/replay, fixed budgets and zero
 content/exec/write/network operations. Reuse Phase 03's opt-in native target
 and production registrations. Require functional and fresh native QA plus
 explicit human visual QA before accepting the new UI. Preserve the Phase 05
-VoiceOver obligation. This design run provides no implementation or QA PASS.
+VoiceOver obligation. The [verification record](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md)
+tracks tested source and current gates.

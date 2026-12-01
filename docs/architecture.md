@@ -203,15 +203,15 @@ defers new VoiceOver checks to Phase 05 and leaves distribution unapproved.
 The provider/history data flow above describes later product architecture, not
 extra Phase 03 functionality. No release or Phase 04 work is included.
 
-## Proposed Phase 04.1 provider boundary
+## Phase 04.1 provider boundary
 
 The [JavaScript providers design](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md)
-proposes a closed npm/Yarn/pnpm registry and explicit tools-only scan. macOS
+defines a closed npm/Yarn/pnpm registry and explicit tools-only scan. macOS
 probes approved default cache layouts by bounded descriptor-relative metadata.
 The existing scanner measures verified roots and the existing coordinator owns
 both scan intents, cancellation, accounting and resource limits. Rust core
 validates each provider finding and keeps it protected and observation-only.
-The proposed IPC start accepts only request identity, epoch and mode. Query
+The IPC start accepts only request identity, epoch and mode. Query
 and cancel remain shared. Provider discovery and results stay in memory.
 
 ## UI verification boundary
