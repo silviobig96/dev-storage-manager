@@ -487,13 +487,16 @@ fn probe_candidates(
     diagnostics: &mut ScanDiagnostics,
     io: &Meter,
 ) -> ScanResult<()> {
-    let mut accepted = [0; 3];
-    let mut total = 0;
     loop {
         let mut advanced = false;
         for manager in RuntimeManager::ALL {
-            if total == MAX_RUNTIME_VERSIONS
-                || accepted[manager as usize] == MAX_RUNTIME_VERSIONS_PER_MANAGER
+            if report.proofs.len() == MAX_RUNTIME_VERSIONS
+                || report
+                    .proofs
+                    .iter()
+                    .filter(|p| p.key().manager() == manager)
+                    .count()
+                    == MAX_RUNTIME_VERSIONS_PER_MANAGER
             {
                 continue;
             }
@@ -530,8 +533,6 @@ fn probe_candidates(
             match verify_candidate(home.id, prefix, key, None, io) {
                 Ok((_, proof)) => {
                     report.proofs.push(proof);
-                    total += 1;
-                    accepted[manager as usize] += 1;
                     #[cfg(test)]
                     tests::at_milestone(tests::Milestone::Verified(key));
                 }

@@ -1063,3 +1063,48 @@ fn runtime_last_allowed_native_call_can_finish_final_fingerprint_or_checked_curs
         }
     }
 }
+
+#[test]
+fn runtime_invalidated_proof_frees_manager_and_group_slots_for_other_listed_candidates() {
+    for nvm_versions in [0, 8] {
+        let f = Fixture::new();
+        for major in 1..=nvm_versions {
+            f.version(NvmDefault, major, true);
+        }
+        for major in [49, 50] {
+            f.version(FnmXdgDefault, major, true);
+        }
+        for major in 1..=24 {
+            f.version(FnmLegacyHome, major, true);
+        }
+        let parent_change = f.home.join(parent(FnmXdgDefault)).join("foreign");
+        INTERVENTION.with(|slot| {
+            slot.replace(Some((
+                Milestone::Verified(key(FnmXdgDefault, 50)),
+                Box::new(move || fs::create_dir(parent_change).unwrap()),
+            )))
+        });
+        let mut budget = DiscoveryBudget::runtime_discovery();
+        let result = f
+            .native
+            .discover(&ScanControl::new(ScanMode::Deep), &mut budget);
+        let retained: BTreeSet<_> = result.proofs.iter().map(RuntimeRootProof::key).collect();
+        assert_eq!(retained.len(), 24 + nvm_versions as usize);
+        assert_eq!(budget.runtime_candidate_attempts(), 26 + nvm_versions as u8);
+        for major in 1..=24 {
+            assert!(retained.contains(&key(FnmLegacyHome, major)));
+        }
+        assert_eq!(
+            result.locations[FnmXdgDefault as usize].outcome,
+            Unavailable
+        );
+        assert_eq!(result.locations[FnmLegacyHome as usize].outcome, Checked);
+        assert_eq!(
+            result.locations[FnmLegacyHome as usize]
+                .counts
+                .capped_candidates
+                .0,
+            0
+        );
+    }
+}
