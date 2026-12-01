@@ -299,16 +299,26 @@ fn sample(root: &Directory, id: ProviderRootId, io: &ProbeIo) -> ScanResult<Witn
         budget: io.budget,
         sample: Some(id),
     };
-    loop {
-        let name = stream.next_name(&sampled, io)?.ok_or_else(no_evidence)?;
+    let mut first_exclusion = None;
+    while let Some(name) = stream.next_name(&sampled, io)? {
         if !provider_candidate_name(id, &name) {
             continue;
         }
         match yarn_witness(root, id, &name, None, io) {
             Err(e) if missing_evidence(&e) => continue,
+            Err(ScanIoError::Diagnostic(
+                code @ (ScanDiagnosticCode::SymlinkExcluded
+                | ScanDiagnosticCode::SpecialExcluded
+                | ScanDiagnosticCode::MountExcluded
+                | ScanDiagnosticCode::CloudNotMaterialized),
+            )) => {
+                // A known policy exclusion disqualifies this candidate only.
+                first_exclusion.get_or_insert(code);
+            }
             result => return result,
         }
     }
+    Err(first_exclusion.map_or_else(no_evidence, diagnostic))
 }
 
 fn credentials(real: libc::uid_t, effective: libc::uid_t) -> ScanResult<()> {

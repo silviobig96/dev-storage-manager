@@ -642,3 +642,83 @@ fn provider_sampler_eof_error_and_cancellation_drop_live_handles() {
         assert_eq!((attempts, live), (1, 0));
     });
 }
+
+#[test]
+fn provider_yarn_continues_after_matching_symlink() {
+    for (id, root, names) in [
+        (
+            YarnClassicV6,
+            "Library/Caches/Yarn/v6",
+            ["npm-alpha", "npm-beta"],
+        ),
+        (
+            YarnModernGlobal,
+            ".yarn/berry/cache",
+            ["alpha-1.zip", "beta-1.zip"],
+        ),
+    ] {
+        let f = Fixture::new();
+        f.dir(root);
+        f.dir("outside/node_modules");
+        let path = f.home.path().join(root);
+        for name in names {
+            symlink(f.home.path().join("outside"), path.join(name)).unwrap();
+        }
+        assert!(matches!(
+            f.probe(id),
+            ProviderProbe::Unavailable(ScanDiagnosticCode::SymlinkExcluded)
+        ));
+        let mut names = fs::read_dir(&path).unwrap().map(|e| e.unwrap().file_name());
+        let link = names.next().unwrap();
+        let valid = names.next().unwrap();
+        fs::rename(path.join(&valid), f.home.path().join("old-link")).unwrap();
+        if id == YarnClassicV6 {
+            fs::create_dir_all(path.join(&valid).join("node_modules")).unwrap();
+        } else {
+            fs::write(path.join(&valid), b"fixture").unwrap();
+        }
+        assert_eq!(
+            fs::read_dir(&path)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name(),
+            link
+        );
+        take_events();
+        let proof = f.proof(id);
+        assert_eq!(proof.witness()[0].0, valid);
+        let events = take_events();
+        let lookups: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::MetadataAt { name, flags, .. }
+                    if name == link.as_bytes() || name == valid.as_bytes() =>
+                {
+                    assert_eq!(*flags, libc::FSOPT_NOFOLLOW);
+                    Some(name.as_slice())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lookups, [link.as_bytes(), valid.as_bytes()]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::OpenAt {name,..} if name == link.as_bytes())));
+        fs::rename(path.join(&valid), f.home.path().join("old-valid")).unwrap();
+        symlink(f.home.path().join("outside"), path.join(&valid)).unwrap();
+        take_events();
+        assert!(f
+            .adapter
+            .anchor_root(
+                &ScanRoot::Provider(proof),
+                Some(&mut DiscoveryBudget::default()),
+                &f.control
+            )
+            .is_err());
+        assert!(!take_events()
+            .iter()
+            .any(|e| matches!(e, Event::Enumerate(_))));
+    }
+}
