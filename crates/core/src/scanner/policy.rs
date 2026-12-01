@@ -70,6 +70,19 @@ pub enum ReadDecision {
     Skip(ReadSkipReason),
 }
 
+impl ReadDecision {
+    pub(super) fn is_fixed_exclusion(self) -> bool {
+        matches!(
+            self,
+            Self::Skip(
+                ReadSkipReason::SymlinkExcluded
+                    | ReadSkipReason::MountExcluded
+                    | ReadSkipReason::SpecialExcluded
+            )
+        )
+    }
+}
+
 pub struct ScanReadPolicy;
 
 impl ScanReadPolicy {

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod providers;
 pub mod scanner;
 pub mod workspaces;
 

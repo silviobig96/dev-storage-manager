@@ -2,8 +2,12 @@
 // Path-included production modules contain unit-test helpers that harness=false
 // does not execute. Keep those warnings local to this test executable.
 #![allow(dead_code, unused_imports)]
+pub use dev_storage_platform::{scanner, PlatformAdapter};
 #[path = "../src/commands.rs"]
 mod commands;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../crates/platform/src/macos.rs"]
+mod fixture_macos;
 #[path = "../src/native_runtime.rs"]
 mod native_runtime;
 #[path = "../src/registration.rs"]

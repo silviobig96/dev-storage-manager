@@ -32,9 +32,11 @@ interface Removal {
 export function WorkspacesView({
   workspaces,
   headingRef,
+  openTools,
   initialFeedback = null,
   scan,
 }: {
+  openTools?: () => void;
   workspaces: WorkspacesController;
   scan?: WorkspaceScanController;
   headingRef?: Ref<HTMLHeadingElement>;
@@ -275,6 +277,25 @@ export function WorkspacesView({
           }
         />
       )}
+      {(scan?.snapshot?.developerTools ||
+        scan?.pendingStart?.scope === 'tools') && (
+        <div className="scan-summary">
+          <p role="status" aria-live="polite" aria-atomic="true">
+            {scan.pendingStart?.scope === 'tools'
+              ? 'Check the developer tools request in Overview.'
+              : scan.status !== 'ready'
+                ? 'Developer tools scan status is unconfirmed. Check Overview.'
+                : scan.snapshot?.workerActive
+                  ? 'Developer tools scan is active in Overview.'
+                  : 'The latest scan was a developer tools scan.'}
+          </p>
+          {openTools && (
+            <Button onClick={openTools}>
+              Open Developer tools in Overview
+            </Button>
+          )}
+        </div>
+      )}
       {writesBlocked && (
         <p>
           Workspace changes are paused until scan status is confirmed and the
@@ -393,15 +414,18 @@ export function WorkspacesView({
                           'pending' && workspaces.busyIds.has(workspace.id)
                       }
                       writesBlocked={writesBlocked}
-                      measurement={scan?.snapshot?.workspaces
-                        .filter((row) => row.workspaceId === workspace.id)
-                        .map((result) => (
-                          <WorkspaceMeasurement
-                            key={result.workspaceId}
-                            result={result}
-                            workspaces={scan.snapshot!.workspaces}
-                          />
-                        ))}
+                      measurement={
+                        !scan?.pendingStart &&
+                        scan?.snapshot?.workspaces
+                          .filter((row) => row.workspaceId === workspace.id)
+                          .map((result) => (
+                            <WorkspaceMeasurement
+                              key={result.workspaceId}
+                              result={result}
+                              workspaces={scan.snapshot!.workspaces}
+                            />
+                          ))
+                      }
                       rowRef={(element) => {
                         if (element)
                           rowElements.current.set(workspace.id, element);

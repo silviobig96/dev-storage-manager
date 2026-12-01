@@ -33,3 +33,9 @@
 .scan-diagnostics {
   padding-inline-start: var(--space-6);
 }
+
+.variant-metric {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-5);
+}

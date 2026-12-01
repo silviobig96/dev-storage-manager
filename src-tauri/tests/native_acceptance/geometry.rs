@@ -17,6 +17,8 @@ pub struct Geometry {
     clipped_paths: usize,
     controls_overflow: f64,
     workspace_rows: usize,
+    provider_rows: usize,
+    provider_overflow: f64,
 }
 
 // Regression caught: sizing/content padding or layout changes that overflow the
@@ -27,6 +29,9 @@ pub async fn measure_css(webview: &Webview<Wry>) -> QaResult<Geometry> {
         const view = main?.firstElementChild;
         if (!main || !view) return {error:'production frontend not ready'};
         const width = element => element.getBoundingClientRect().width;
+        const tools = view.querySelector('button[aria-label="Quick developer tools scan"]')?.closest('section');
+        const providerRows = [...(tools?.querySelectorAll('.scan-summary .data-list > li:has(.variant-metric)') ?? [])];
+        const providerElements = [...providerRows, ...(tools?.querySelectorAll('.variant-metric, .scan-controls button') ?? [])];
         const style = getComputedStyle(main);
         const contentWidth = main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
         return {width:innerWidth,height:innerHeight,dark:matchMedia('(prefers-color-scheme: dark)').matches,
@@ -34,6 +39,8 @@ pub async fn measure_css(webview: &Webview<Wry>) -> QaResult<Geometry> {
             contentWidth,viewWidth:width(view),
             clippedPaths:[...view.querySelectorAll('.workspace-path')].filter(e=>e.scrollWidth>e.clientWidth+1 || e.scrollHeight>e.clientHeight+1).length,
             controlsOverflow:Math.max(0,...[...view.querySelectorAll('.scan-controls,.workspace-actions')].map(e=>e.scrollWidth-e.clientWidth)),
+            providerRows:providerRows.length,
+            providerOverflow:Math.max(0,...providerElements.map(e=>e.scrollWidth-e.clientWidth)),
             workspaceRows:view.querySelectorAll('.workspace-row').length,
             sectionWidths:[...view.querySelectorAll('.content-section')].map(width),
             separatorWidths:[...view.querySelectorAll('.content-section > h2, .content-section > .data-list > .list-row + .list-row')].map(width),
@@ -219,7 +226,8 @@ async fn zoom_measure(main: &Webview) -> QaResult<Value> {
         measured.main_overflow == 0.
             && measured.document_overflow == 0.
             && measured.clipped_paths == 0
-            && measured.controls_overflow <= 1.,
+            && measured.controls_overflow <= 1.
+            && measured.provider_overflow <= 1.,
         format!("zoom layout {measured:?}"),
     )?;
     main.set_zoom(1.).map_err(transport)?;
@@ -237,7 +245,9 @@ fn assert_layout(geometry: &Geometry, dark: bool) -> QaResult<()> {
         format!("horizontal overflow: {geometry:?}"),
     )?;
     require(
-        geometry.clipped_paths == 0 && geometry.controls_overflow <= 1.,
+        geometry.clipped_paths == 0
+            && geometry.controls_overflow <= 1.
+            && geometry.provider_overflow <= 1.,
         "full paths and controls fit",
     )?;
     require(

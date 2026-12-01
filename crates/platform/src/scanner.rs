@@ -8,11 +8,28 @@ pub(crate) struct UnsupportedFilesystem;
 impl ScanFilesystem for UnsupportedFilesystem {
     fn anchor_root(
         &self,
-        _: &dev_storage_core::workspaces::StoredWorkspace,
+        _: &dev_storage_core::scanner::ScanRoot,
+        _: Option<&mut dev_storage_core::scanner::DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
         control.checkpoint().map_err(ScanIoError::Stopped)?;
         Err(ScanIoError::Diagnostic(
+            dev_storage_core::scanner::ScanDiagnosticCode::UnsupportedFilesystem,
+        ))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl dev_storage_core::scanner::ProviderDiscovery for UnsupportedFilesystem {
+    fn probe(
+        &self,
+        _: dev_storage_core::providers::ProviderRootId,
+        control: &dev_storage_core::scanner::ScanControl,
+        _: &mut dev_storage_core::scanner::DiscoveryBudget,
+    ) -> Result<dev_storage_core::scanner::ProviderProbe, dev_storage_core::scanner::StopReason>
+    {
+        control.checkpoint()?;
+        Ok(dev_storage_core::scanner::ProviderProbe::Unavailable(
             dev_storage_core::scanner::ScanDiagnosticCode::UnsupportedFilesystem,
         ))
     }

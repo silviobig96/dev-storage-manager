@@ -65,14 +65,38 @@ Implement bounded quick-scan coordination, explicit deep-scan requests, cancella
 
 ## Phase 04 — Developer Storage Providers
 
-**Not started.**
+**04.1 accepted for development on 2026-12-01.** Functional and native QA pass
+within the recorded scope. Human visual QA passes by explicit approval.
+Release acceptance remains ungranted. See the
+[JavaScript caches specification](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md),
+[implementation plan](superpowers/plans/2026-11-30-phase-04-1-javascript-providers.md)
+and [human acceptance decision](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#human-acceptance-decision).
+Phase 04.2 has yet to start.
 
-Implement and validate independent macOS providers in small groups using the common contract. Begin with narrow, well-understood cache sources before higher-risk runtimes, simulators, package artifacts, or Docker data.
+In Phase 04.2, evaluate explicit tool-group scope and bounded budgets under
+[P04-SCAN-SCALABILITY](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#p04-scan-scalability).
+Review evidence before changing any limits.
+
+Proposed macOS sequence, subject to validation of each group's artifact and
+safety boundaries:
+
+| Subphase                                       | Candidate scope                                  |
+| ---------------------------------------------- | ------------------------------------------------ |
+| 04.1 — Provider Foundation & JavaScript Caches | npm, Yarn Classic/modern and pnpm caches/stores. |
+| 04.2 — Node Runtimes                           | NVM, fnm and Volta.                              |
+| 04.3 — Apple Development                       | Xcode, DerivedData, simulators and CocoaPods.    |
+| 04.4 — Android Development                     | Gradle, Android SDK and emulators.               |
+| 04.5 — Testing Toolchains                      | Cypress and Playwright.                          |
+| 04.6 — Additional Providers                    | Homebrew, Docker and other reviewed candidates.  |
 
 ## Phase 05 — Dashboard
 
 Resolve [P03-VOICEOVER](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
 with fresh native verification before accepting this phase.
+
+Address [P05-DASHBOARD-PRESENTATION](superpowers/reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#p05-dashboard-presentation)
+with clearer result hierarchy, per-tool breakdowns, iconography and expandable
+technical details.
 
 Present category, workspace, project, size, classification, explanation, warnings, and reclaimable estimates. Clearly distinguish measured size from estimates and partial scans from complete scans.
 

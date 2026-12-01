@@ -4,9 +4,13 @@ import { DataList } from '../../components/content/DataList';
 import { ListRow } from '../../components/content/ListRow';
 import { Button } from '../../components/ui/Button';
 import { FeedbackMessage } from '../../components/ui/FeedbackMessage';
-import { exactScanBytes, formatScanBytes } from '../../lib/scanFormatting';
+import {
+  exactScanBytes,
+  formatScanBytes,
+  providerLabels,
+  coverageLabels,
+} from '../../lib/scanFormatting';
 import type {
-  Coverage,
   ScanDiagnosticCode,
   ScanMetrics,
   ScanMode,
@@ -16,11 +20,6 @@ import type {
 import type { WorkspaceScanController } from './useWorkspaceScan';
 import './ScanSection.css';
 
-const coverageLabels: Record<Coverage, string> = {
-  complete_within_policy: 'Complete within declared scope',
-  partial: 'Partial',
-  unavailable: 'Not available',
-};
 const limits: Partial<Record<ScanDiagnosticCode, string>> = {
   depth_limit: 'Depth limit',
   entry_limit: 'Entry limit',
@@ -84,7 +83,7 @@ function ByteValue({ value }: { value: string | null }) {
     </span>
   );
 }
-function Measurements({ metrics }: { metrics: ScanMetrics | null }) {
+export function Measurements({ metrics }: { metrics: ScanMetrics | null }) {
   const logical =
     metrics?.logicalCoverage !== 'unavailable'
       ? (metrics?.observedLogicalBytes ?? null)
@@ -147,7 +146,7 @@ export function WorkspaceMeasurement({
   );
 }
 
-function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
+export function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
   const counts = new Map<ScanDiagnosticCode, bigint>();
   for (const diagnostic of snapshot.diagnostics)
     counts.set(
@@ -175,12 +174,13 @@ function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
           <p>{[...reasons].join(', ')}.</p>
         </>
       )}
-      {inaccessible.some((code) => counts.has(code)) && (
-        <p>
-          Partial measurement — some folders could not be checked or changed
-          during the scan.
-        </p>
-      )}
+      {!snapshot.developerTools &&
+        inaccessible.some((code) => counts.has(code)) && (
+          <p>
+            Partial measurement — some folders could not be checked or changed
+            during the scan.
+          </p>
+        )}
       {snapshot.metrics.logicalCoverage === 'complete_within_policy' &&
         snapshot.metrics.allocatedCoverage !== 'complete_within_policy' && (
           <p>File sizes measured; allocated space is only partially known.</p>
@@ -192,6 +192,8 @@ function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
         <ul className="scan-diagnostics">
           {snapshot.diagnostics.map((diagnostic, index) => (
             <li key={`${diagnostic.workspaceId}:${diagnostic.code}:${index}`}>
+              {diagnostic.providerRootId &&
+                providerLabels[diagnostic.providerRootId] + ': '}
               {diagnostic.workspaceId &&
                 `${snapshot.workspaces.find((row) => row.workspaceId === diagnostic.workspaceId)?.displayName ?? `Workspace ${diagnostic.workspaceId}`}: `}
               {diagnostic.message} ({number(diagnostic.count)})
@@ -215,6 +217,12 @@ export function ScanSummary({ scan }: { scan: WorkspaceScanController }) {
       )}
       {scan.snapshot && (
         <>
+          {scan.pendingStart?.scope === 'workspaces' && (
+            <p>
+              Previous workspace measurements. The new workspace request is
+              unconfirmed.
+            </p>
+          )}
           {scan.status !== 'ready' && (
             <p>
               Last known measurements. Current progress and worker status have
@@ -255,13 +263,19 @@ export function ScanSection({
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const live = !!scan.snapshot?.workerActive;
+  const tools = !!scan.snapshot?.developerTools;
+  const workspacePending =
+    scan.pendingStart?.scope === 'workspaces' ? scan.pendingStart : null;
   const tooMany = enabledIds.length > 32;
   const canStart = (mode: ScanMode) => {
-    if (busy || configurationBusy || tooMany || scan.status === 'reconciling')
-      return false;
-    if (scan.pendingStart) return scan.pendingStart.mode === mode;
+    if (busy || live || scan.status === 'reconciling') return false;
+    if (scan.pendingStart)
+      return workspacePending?.mode === mode && !configurationBusy;
     return (
-      scan.status === 'ready' && !live && enabledIds.length > 0 && !tooMany
+      scan.status === 'ready' &&
+      !configurationBusy &&
+      enabledIds.length > 0 &&
+      !tooMany
     );
   };
   async function action(operation: () => Promise<void>) {
@@ -277,7 +291,7 @@ export function ScanSection({
   }
   function start(mode: ScanMode) {
     if (!canStart(mode)) return;
-    const ids = [...(scan.pendingStart?.workspaceIds ?? enabledIds)];
+    const ids = [...(workspacePending?.workspaceIds ?? enabledIds)];
     void action(() => scan.start(ids, mode));
   }
   return (
@@ -289,7 +303,7 @@ export function ScanSection({
         <Button disabled={!canStart('deep')} onClick={() => start('deep')}>
           Deep scan
         </Button>
-        {live && (
+        {live && !tools && (
           <Button
             disabled={busy || scan.status !== 'ready'}
             onClick={() => {
@@ -326,15 +340,16 @@ export function ScanSection({
           starting a scan.
         </p>
       )}
-      {scan.pendingStart && (
+      {workspacePending && (
         <p>
-          {scan.pendingStart.mode === 'quick' ? 'Quick' : 'Deep'} scan retries
-          the original {scan.pendingStart.mode === 'quick' ? 'Quick' : 'Deep'}{' '}
+          {workspacePending.mode === 'quick' ? 'Quick' : 'Deep'} scan retries
+          the original {workspacePending.mode === 'quick' ? 'Quick' : 'Deep'}{' '}
           scan request with its original workspace folders. Reconnect only
           checks status.
         </p>
       )}
-      <ScanSummary scan={scan} />
+      {!tools && <ScanSummary scan={scan} />}
+      {tools && <p>No current workspace measurement.</p>}
     </Section>
   );
 }

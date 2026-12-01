@@ -98,10 +98,27 @@ impl Filesystem {
 impl ScanFilesystem for Filesystem {
     fn anchor_root(
         &self,
-        root: &StoredWorkspace,
+        root: &ScanRoot,
+        budget: Option<&mut DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
         control.checkpoint().map_err(ScanIoError::Stopped)?;
+        let (label, directory) = match root {
+            ScanRoot::Workspace(root) => {
+                assert!(budget.is_none());
+                (
+                    root.id.get().to_string(),
+                    root.root.identity.as_str().parse().unwrap(),
+                )
+            }
+            ScanRoot::Provider(proof) => {
+                budget
+                    .expect("shared provider revalidation budget")
+                    .charge_native_call()
+                    .map_err(ScanIoError::Diagnostic)?;
+                (format!("{:?}", proof.id()), proof.root_identity().file_id)
+            }
+        };
         // Native root acquisition temporarily retains selected + canonical + home.
         {
             let mut counters = self.counters.lock().unwrap();
@@ -110,9 +127,9 @@ impl ScanFilesystem for Filesystem {
                 "previous root must close before next anchoring"
             );
             counters.peak = counters.peak.max(counters.live + 3);
-            counters.events.push(format!("anchor:{}", root.id.get()));
+            counters.events.push(format!("anchor:{label}"));
         }
-        self.open(root.root.identity.as_str().parse().unwrap())
+        self.open(directory)
     }
 }
 
@@ -414,7 +431,8 @@ fn scan_adapter_descriptor_exhaustion_propagates_and_releases_cursors() {
     impl ScanFilesystem for ExhaustedRoot {
         fn anchor_root(
             &self,
-            _: &StoredWorkspace,
+            _: &ScanRoot,
+            _: Option<&mut DiscoveryBudget>,
             _: &dyn ScanIoControl,
         ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
             Err(ScanIoError::Stopped(StopReason::DescriptorLimit))
@@ -1114,5 +1132,314 @@ fn scan_nested_allocation_uncertainty_preserves_logical_omissions() {
         assert_eq!(metrics.allocated_coverage, Coverage::Unavailable);
         assert_eq!(metrics.observed_allocated_bytes, None);
         assert_eq!(metrics.unmeasured_bytes, None);
+    }
+}
+
+use crate::providers::{ProviderMarker, ProviderRootId};
+use ProviderRootId::*;
+
+fn provider(id: ProviderRootId, directory: u64) -> ScanRoot {
+    let spec = id.specification();
+    let components = vec![identity(directory); spec.components.len()];
+    let names = match spec.marker {
+        ProviderMarker::SiblingDirectory(name) | ProviderMarker::SiblingMaterializedFile(name) => {
+            vec![name]
+        }
+        ProviderMarker::YarnClassicPackage => vec!["npm-package", "node_modules"],
+        ProviderMarker::YarnModernArchive => vec!["package-10c0.zip"],
+    };
+    let witness = names
+        .into_iter()
+        .map(|name| (name.into(), identity(99)))
+        .collect();
+    ScanRoot::Provider(ProviderRootProof::new(id, identity(0), components, witness).unwrap())
+}
+
+fn provider_scan(
+    fs: &Filesystem,
+    roots: Vec<ScanRoot>,
+    attempts: u64,
+    spent: u64,
+) -> RootScanReport {
+    super::engine::scan_roots_with_limits(
+        roots,
+        ScanLimits::for_test(8, attempts, 100, 36),
+        fs,
+        &ScanControl::new(ScanMode::Quick),
+        spent,
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn scan_provider_alias_and_hardlink_accounting() {
+    for reverse in [false, true] {
+        for denied in [false, true] {
+            let mut fs = Filesystem::default();
+            let mut file = entry(10, EntryKind::RegularFile, 12);
+            file.allocated_bytes = None;
+            fs.directory(1, vec![entry(2, EntryKind::Directory, 0)]);
+            fs.directory(2, vec![file.clone()]);
+            if denied {
+                fs.directories.get_mut(&2).unwrap().finish_error =
+                    Some(ScanIoError::Diagnostic(ScanDiagnosticCode::EntryDenied));
+            }
+            fs.directory(3, vec![file]);
+            let mut roots = vec![
+                provider(NpmCacache, 1),
+                provider(PnpmStoreV10, 2),
+                provider(PnpmStoreV11, 3),
+            ];
+            if reverse {
+                roots.reverse();
+            }
+            let report = provider_scan(&fs, roots, 100, 0);
+            assert_eq!(report.progress.metrics.observed_logical_bytes.0, 12);
+            assert_eq!(report.progress.metrics.unique_files.0, 1);
+            assert_eq!(report.progress.metrics.references_deduplicated.0, 2);
+            assert_eq!(
+                fs.counters
+                    .lock()
+                    .unwrap()
+                    .events
+                    .iter()
+                    .filter(|s| *s == "finish:2")
+                    .count(),
+                1
+            );
+            for row in &report.progress.roots[1..] {
+                assert_eq!(row.covered_by, vec![ScanRootKey::Provider(NpmCacache)]);
+                let metrics = row.metrics.as_ref().unwrap();
+                assert_eq!(metrics.observed_logical_bytes.0, 0);
+                assert_ne!(metrics.allocated_coverage, Coverage::CompleteWithinPolicy);
+                assert_eq!(
+                    metrics.logical_coverage,
+                    if denied && row.key == ScanRootKey::Provider(PnpmStoreV10) {
+                        Coverage::Partial
+                    } else {
+                        Coverage::CompleteWithinPolicy
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scan_provider_budget_carries_discovery_attempts() {
+    let mut fs = Filesystem::default();
+    fs.directory(1, vec![entry(10, EntryKind::RegularFile, 3)]);
+    let report = provider_scan(&fs, vec![provider(NpmCacache, 1)], 3, 2);
+    assert_eq!(report.stop_reason, Some(StopReason::EntryLimit));
+    assert_eq!(report.progress.entry_attempts.0, 3);
+    assert_eq!(
+        fs.counters
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|s| *s == "next:1")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn scan_provider_yarn_root_exclusions() {
+    for variant in [YarnClassicV6, YarnModernGlobal] {
+        let mut fs = Filesystem::default();
+        let mut admitted = match variant {
+            YarnClassicV6 => entry(2, EntryKind::Directory, 0),
+            _ => entry(10, EntryKind::RegularFile, 12),
+        };
+        admitted.name = if variant == YarnClassicV6 {
+            "npm-package"
+        } else {
+            "package-10c0.zip"
+        }
+        .into();
+        let mut sibling = entry(3, EntryKind::Directory, 0);
+        sibling.name = "repository".into();
+        let mut unrelated = entry(11, EntryKind::RegularFile, 99);
+        unrelated.name = "notes.txt".into();
+        fs.directory(1, vec![admitted, sibling, unrelated]);
+        fs.directory(2, vec![entry(10, EntryKind::RegularFile, 12)]);
+        fs.directory(3, vec![entry(12, EntryKind::RegularFile, 200)]);
+        let report = provider_scan(&fs, vec![provider(variant, 1)], 100, 0);
+        assert_eq!(report.state, ScanState::Completed);
+        assert_eq!(report.progress.metrics.observed_logical_bytes.0, 12);
+        assert_eq!(report.progress.metrics.policy_excluded_entries.0, 2);
+        assert_eq!(report.progress.diagnostics.len(), 1);
+        let group = &report.progress.diagnostics[0];
+        assert_eq!(
+            (group.root, group.code, group.count.0),
+            (
+                Some(ScanRootKey::Provider(variant)),
+                ScanDiagnosticCode::ProviderEntryExcluded,
+                2
+            )
+        );
+        assert!(!fs
+            .counters
+            .lock()
+            .unwrap()
+            .events
+            .contains(&"open:3".to_owned()));
+    }
+}
+
+#[test]
+fn scan_provider_modern_yarn_requires_materialized_archive_metadata() {
+    let mut fs = Filesystem::default();
+    let mut archive = entry(10, EntryKind::RegularFile, 12);
+    archive.name = "package-123456abcd.zip".into();
+    archive.facts.cloud = CloudFact::Dataless;
+    fs.directory(1, vec![archive]);
+    let report = provider_scan(&fs, vec![provider(YarnModernGlobal, 1)], 100, 0);
+    assert_eq!(report.state, ScanState::Partial);
+    assert_eq!(report.progress.metrics.observed_logical_bytes.0, 0);
+    assert_eq!(
+        report.progress.diagnostics[0].code,
+        ScanDiagnosticCode::CloudNotMaterialized
+    );
+}
+
+#[test]
+fn scan_provider_revalidation_cap_retains_prior_measurement_and_untouched_roots() {
+    struct ExhaustBudget(Filesystem);
+    impl ScanFilesystem for ExhaustBudget {
+        fn anchor_root(
+            &self,
+            root: &ScanRoot,
+            budget: Option<&mut DiscoveryBudget>,
+            control: &dyn ScanIoControl,
+        ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
+            let budget = budget.unwrap();
+            match root.key() {
+                ScanRootKey::Provider(NpmCacache) => {
+                    for _ in 0..190 {
+                        budget.charge_native_call().unwrap();
+                    }
+                }
+                ScanRootKey::Provider(PnpmStoreV10) => {
+                    budget.charge_native_call().unwrap();
+                    budget
+                        .charge_native_call()
+                        .map_err(ScanIoError::Diagnostic)?;
+                }
+                _ => panic!("untouched provider was anchored after local cap"),
+            }
+            self.0.anchor_root(root, Some(budget), control)
+        }
+    }
+    let mut fs = Filesystem::default();
+    fs.directory(1, vec![entry(10, EntryKind::RegularFile, 12)]);
+    let report = scan_roots(
+        vec![
+            provider(NpmCacache, 1),
+            provider(PnpmStoreV10, 2),
+            provider(PnpmStoreV11, 3),
+        ],
+        ScanMode::Quick,
+        &ExhaustBudget(fs),
+        &ScanControl::new(ScanMode::Quick),
+        0,
+        &mut |_| {},
+    );
+    assert_eq!(report.state, ScanState::Partial);
+    assert_eq!(report.stop_reason, None);
+    assert_eq!(report.progress.metrics.observed_logical_bytes.0, 12);
+    assert_eq!(
+        report.progress.roots[1].state,
+        WorkspaceScanState::Unavailable
+    );
+    assert_eq!(report.progress.roots[2].state, WorkspaceScanState::Pending);
+    assert_eq!(report.progress.diagnostics.len(), 1);
+    assert_eq!(
+        report.progress.diagnostics[0].root,
+        Some(ScanRootKey::Provider(PnpmStoreV10))
+    );
+    assert_eq!(
+        report.progress.diagnostics[0].code,
+        ScanDiagnosticCode::ProviderProbeLimit
+    );
+}
+
+#[test]
+fn scan_provider_revalidation_cutoff_before_first_measurement_is_partial() {
+    struct Capped;
+    impl ScanFilesystem for Capped {
+        fn anchor_root(
+            &self,
+            _: &ScanRoot,
+            _: Option<&mut DiscoveryBudget>,
+            _: &dyn ScanIoControl,
+        ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
+            Err(ScanIoError::Diagnostic(
+                ScanDiagnosticCode::ProviderProbeLimit,
+            ))
+        }
+    }
+    let report = scan_roots(
+        vec![provider(NpmCacache, 1)],
+        ScanMode::Quick,
+        &Capped,
+        &ScanControl::new(ScanMode::Quick),
+        4,
+        &mut |_| {},
+    );
+    assert_eq!(report.state, ScanState::Partial);
+    assert_eq!(report.progress.coverage, Coverage::Unavailable);
+    assert_eq!(report.progress.entry_attempts.0, 4);
+}
+
+#[test]
+fn scan_provider_filtered_directory_alias_retains_scope_of_first_walk() {
+    for nested in [false, true] {
+        let mut fs = Filesystem::default();
+        let mut package = entry(2, EntryKind::Directory, 0);
+        package.name = "npm-package".into();
+        let mut sibling = entry(3, EntryKind::Directory, 0);
+        sibling.name = "repository".into();
+        fs.directory(1, vec![package, sibling]);
+        fs.directory(2, vec![entry(9, EntryKind::RegularFile, 12)]);
+        fs.directory(3, vec![entry(10, EntryKind::RegularFile, 40)]);
+        let alias = if nested {
+            fs.directory(4, vec![entry(1, EntryKind::Directory, 0)]);
+            4
+        } else {
+            1
+        };
+        let report = provider_scan(
+            &fs,
+            vec![
+                provider(YarnClassicV6, 1),
+                provider(PnpmStoreV10, alias),
+                provider(PnpmStoreV11, alias),
+            ],
+            100,
+            0,
+        );
+        assert_eq!(report.state, ScanState::Partial);
+        assert_eq!(
+            report.progress.roots[0].coverage,
+            Coverage::CompleteWithinPolicy
+        );
+        assert_eq!(report.progress.metrics.logical_coverage, Coverage::Partial);
+        assert_eq!(
+            report.progress.metrics.allocated_coverage,
+            Coverage::Partial
+        );
+        assert_eq!(report.progress.metrics.observed_logical_bytes.0, 12);
+        for row in &report.progress.roots[1..] {
+            assert_eq!(row.state, WorkspaceScanState::Partial);
+            let metrics = row.metrics.as_ref().unwrap();
+            assert_eq!(metrics.logical_coverage, Coverage::Partial);
+            assert_ne!(metrics.allocated_coverage, Coverage::CompleteWithinPolicy);
+            assert_eq!(metrics.observed_logical_bytes.0, 0);
+        }
+        let events = &fs.counters.lock().unwrap().events;
+        assert_eq!(events.iter().filter(|s| *s == "finish:1").count(), 1);
+        assert!(!events.contains(&"open:3".to_owned()));
     }
 }

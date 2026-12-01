@@ -2,7 +2,19 @@ use super::{
     Coverage, DecimalQuantity, EntryKind, ObjectIdentity, ReadDecision, ScanEntry, ScanErrorCode,
     ScanFailure, ScanLimits, ScanMetrics, ScanReadPolicy, StopReason,
 };
-use crate::workspaces::WorkspaceId;
+/// Index into the engine's bounded, ordered set of roots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RootSlot(u8);
+impl RootSlot {
+    pub(super) fn new(index: usize) -> Self {
+        assert!(index < 32);
+        Self(index as u8)
+    }
+    pub(super) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,19 +24,19 @@ pub struct AggregateMetrics {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceAccounting {
+pub(super) struct RootAccounting {
     pub metrics: ScanMetrics,
     pub coverage: Coverage,
-    pub covered_by_workspace_ids: Vec<WorkspaceId>,
+    pub covered_by: Vec<RootSlot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationOutcome {
+pub(super) enum ObservationOutcome {
     File,
     Directory,
     Unmeasured,
     Duplicate {
-        owner: WorkspaceId,
+        owner: RootSlot,
         /// Directory traversal coverage only; not overall measurement coverage.
         directory_logical_coverage: Option<Coverage>,
         /// Inherited from the first observation of either a file or a subtree.
@@ -39,11 +51,13 @@ pub enum ObservationOutcome {
 #[repr(C)]
 struct IdentitySlot {
     identity: ObjectIdentity,
-    owner: i64,
     dependents: u32,
+    owner: RootSlot,
     state: u8,
     allocation_incomplete: bool,
-    padding: [u8; 10],
+    // The owner completed its Yarn scope, but a later alias may admit more entries.
+    provider_filtered: bool,
+    padding: [u8; 16],
 }
 
 impl IdentitySlot {
@@ -54,11 +68,12 @@ impl IdentitySlot {
             birth_seconds: 0,
             birth_nanoseconds: 0,
         },
-        owner: 0,
+        owner: RootSlot(0),
         dependents: 0,
         state: 0,
         allocation_incomplete: false,
-        padding: [0; 10],
+        provider_filtered: false,
+        padding: [0; 16],
     };
 
     fn directory_logical_coverage(self) -> Option<Coverage> {
@@ -163,12 +178,12 @@ impl Counters {
 
 #[derive(Clone, Copy, Default)]
 struct RootCounters {
-    owner: i64,
+    registered: bool,
     counters: Counters,
     covered_by: u32,
 }
 
-pub struct ScanAccounting {
+pub(super) struct ScanAccounting {
     slots: Vec<IdentitySlot>,
     max_records: u64,
     records: u64,
@@ -201,19 +216,8 @@ impl ScanAccounting {
         Self::allocate(slots, records)
     }
 
-    fn root_index(&self, owner: WorkspaceId) -> Result<usize, StopReason> {
-        self.roots
-            .iter()
-            .position(|r| r.owner == owner.get())
-            .or_else(|| self.roots.iter().position(|r| r.owner == 0))
-            .ok_or(StopReason::ResultLimit)
-    }
-
-    /// Register empty roots too. The engine supplies roots in sorted numeric ID order.
-    pub fn register_workspace(&mut self, owner: WorkspaceId) -> Result<(), StopReason> {
-        let index = self.root_index(owner)?;
-        self.roots[index].owner = owner.get();
-        Ok(())
+    pub fn register_root(&mut self, owner: RootSlot) {
+        self.roots[owner.index()].registered = true;
     }
 
     fn locate(&self, identity: ObjectIdentity) -> Result<usize, StopReason> {
@@ -230,18 +234,27 @@ impl ScanAccounting {
     }
 
     /// Policy exclusions are observable counters, never identities or file bytes.
-    pub fn record_exclusion(&mut self, owner: WorkspaceId) -> Result<(), StopReason> {
+    pub fn record_provider_exclusion(
+        &mut self,
+        owner: RootSlot,
+        directory: ObjectIdentity,
+        entry: &ScanEntry,
+    ) -> Result<(), StopReason> {
+        if !ScanReadPolicy::evaluate(&entry.facts).is_fixed_exclusion() {
+            let index = self.locate(directory)?;
+            self.slots[index].provider_filtered = true;
+        }
         self.record_omission(owner, true, false, 0)
     }
 
     fn record_omission(
         &mut self,
-        owner: WorkspaceId,
+        owner: RootSlot,
         excluded: bool,
         incomplete: bool,
         lower_bound: u64,
     ) -> Result<(), StopReason> {
-        let index = self.root_index(owner)?;
+        let index = owner.index();
         let mut root = self.roots[index];
         let mut global = self.global;
         if excluded {
@@ -252,33 +265,33 @@ impl ScanAccounting {
         add(&mut global.unmeasured, lower_bound)?;
         root.counters.incomplete |= incomplete;
         global.incomplete |= incomplete;
-        root.owner = owner.get();
+        root.registered = true;
         self.roots[index] = root;
         self.global = global;
         Ok(())
     }
 
     /// Unknown omitted extent stays null; no child count or byte estimate is invented.
-    pub fn mark_incomplete(
-        &mut self,
-        owner: WorkspaceId,
-        lower_bound: u64,
-    ) -> Result<(), StopReason> {
+    pub fn mark_incomplete(&mut self, owner: RootSlot, lower_bound: u64) -> Result<(), StopReason> {
         self.record_omission(owner, false, true, lower_bound)
     }
 
     pub fn observe(
         &mut self,
-        owner: WorkspaceId,
+        owner: RootSlot,
         metadata: &ScanEntry,
     ) -> Result<ObservationOutcome, StopReason> {
-        if let ReadDecision::Skip(reason) = ScanReadPolicy::evaluate(&metadata.facts) {
-            let incomplete = !matches!(
-                reason,
-                super::ReadSkipReason::SymlinkExcluded
-                    | super::ReadSkipReason::MountExcluded
-                    | super::ReadSkipReason::SpecialExcluded
-            );
+        self.observe_with_decision(owner, metadata, ScanReadPolicy::evaluate(&metadata.facts))
+    }
+
+    pub fn observe_with_decision(
+        &mut self,
+        owner: RootSlot,
+        metadata: &ScanEntry,
+        decision: ReadDecision,
+    ) -> Result<ObservationOutcome, StopReason> {
+        if let ReadDecision::Skip(_) = decision {
+            let incomplete = !decision.is_fixed_exclusion();
             self.record_omission(owner, true, incomplete, u64::from(incomplete))?;
             return Ok(ObservationOutcome::Unmeasured);
         }
@@ -291,21 +304,26 @@ impl ScanAccounting {
             return Ok(ObservationOutcome::Unmeasured);
         }
         let slot_index = self.locate(identity)?;
-        let index = self.root_index(owner)?;
+        let index = owner.index();
         let mut root = self.roots[index];
-        root.owner = owner.get();
+        root.registered = true;
         let mut global = self.global;
         let mut slot = self.slots[slot_index];
         let outcome = if slot.state != 0 {
             add(&mut root.counters.references, 1)?;
             add(&mut global.references, 1)?;
-            let first_owner =
-                WorkspaceId::try_from(slot.owner).expect("occupied slot has an owner");
-            let first_index = self.root_index(first_owner)?;
+            let first_owner = slot.owner;
+            let first_index = first_owner.index();
             if owner != first_owner {
                 root.covered_by |= 1 << first_index;
             }
-            let directory_logical_coverage = slot.directory_logical_coverage();
+            // Only the original, unique provider root uses that first-level filter.
+            // A later reference has a different root policy or is an ordinary descendant.
+            let directory_logical_coverage = if slot.provider_filtered {
+                Some(Coverage::Partial)
+            } else {
+                slot.directory_logical_coverage()
+            };
             if directory_logical_coverage
                 .is_some_and(|coverage| coverage != Coverage::CompleteWithinPolicy)
             {
@@ -331,7 +349,7 @@ impl ScanAccounting {
             global.observe(metadata)?;
             slot = IdentitySlot {
                 identity,
-                owner: owner.get(),
+                owner,
                 dependents: 1 << index,
                 state: if metadata.facts.kind == EntryKind::Directory {
                     2
@@ -342,7 +360,8 @@ impl ScanAccounting {
                 },
                 allocation_incomplete: metadata.facts.kind == EntryKind::RegularFile
                     && metadata.allocated_bytes.is_none(),
-                padding: [0; 10],
+                provider_filtered: false,
+                padding: [0; 16],
             };
             if metadata.facts.kind == EntryKind::Directory {
                 ObservationOutcome::Directory
@@ -364,23 +383,20 @@ impl ScanAccounting {
         self.global.snapshot()
     }
 
-    pub fn workspace_snapshot(&self, owner: WorkspaceId) -> Option<WorkspaceAccounting> {
-        let root = self.roots.iter().find(|root| root.owner == owner.get())?;
+    pub fn root_snapshot(&self, owner: RootSlot) -> Option<RootAccounting> {
+        let root = &self.roots[owner.index()];
+        if !root.registered {
+            return None;
+        }
         let snapshot = root.counters.snapshot();
-        let mut covered_by_workspace_ids: Vec<_> = self
-            .roots
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| root.covered_by & (1 << index) != 0)
-            .map(|(_, root)| {
-                WorkspaceId::try_from(root.owner).expect("covered owner is registered")
-            })
+        let covered_by = (0..self.roots.len())
+            .filter(|index| root.covered_by & (1 << index) != 0)
+            .map(RootSlot::new)
             .collect();
-        covered_by_workspace_ids.sort_by_key(|owner| owner.get());
-        Some(WorkspaceAccounting {
+        Some(RootAccounting {
             metrics: snapshot.metrics,
             coverage: snapshot.coverage,
-            covered_by_workspace_ids,
+            covered_by,
         })
     }
 
@@ -399,12 +415,7 @@ impl ScanAccounting {
         let first_owner = self.slots[index].owner;
         if self.slots[index].state == 2 {
             self.global.pending_directories -= 1;
-            self.roots
-                .iter_mut()
-                .find(|root| root.owner == first_owner)
-                .expect("directory owner is registered")
-                .counters
-                .pending_directories -= 1;
+            self.roots[first_owner.index()].counters.pending_directories -= 1;
         }
         let slot = &mut self.slots[index];
         if slot.directory_logical_coverage().is_none() {
@@ -436,8 +447,8 @@ mod tests {
     use super::*;
     use crate::scanner::{CloudFact, MountFact, ReadFacts, ScanMode};
 
-    fn owner(id: i64) -> WorkspaceId {
-        WorkspaceId::try_from(id).unwrap()
+    fn owner(id: usize) -> RootSlot {
+        RootSlot::new(id)
     }
 
     fn entry(id: u64, bytes: u64, allocated: Option<u64>) -> ScanEntry {
@@ -480,12 +491,12 @@ mod tests {
             })
         );
         assert_eq!(accounting.snapshot().metrics.observed_logical_bytes.0, 12);
-        let later = accounting.workspace_snapshot(owner(9)).unwrap();
+        let later = accounting.root_snapshot(owner(9)).unwrap();
         assert_eq!(later.metrics.observed_logical_bytes.0, 0);
-        assert_eq!(later.covered_by_workspace_ids, vec![owner(7)]);
+        assert_eq!(later.covered_by, vec![owner(7)]);
         assert_eq!(
             accounting
-                .workspace_snapshot(owner(7))
+                .root_snapshot(owner(7))
                 .unwrap()
                 .metrics
                 .observed_logical_bytes
@@ -514,7 +525,7 @@ mod tests {
         assert_eq!(accounting.snapshot().metrics.unique_directories.0, 1);
         assert_eq!(accounting.snapshot().metrics.observed_logical_bytes.0, 24);
         assert_eq!(
-            accounting.workspace_snapshot(owner(9)).unwrap().coverage,
+            accounting.root_snapshot(owner(9)).unwrap().coverage,
             Coverage::Partial
         );
     }
@@ -535,7 +546,7 @@ mod tests {
             Err(StopReason::IdentityLimit)
         );
         assert_eq!(accounting.snapshot(), before);
-        assert!(accounting.workspace_snapshot(owner(9)).is_none());
+        assert!(accounting.root_snapshot(owner(9)).is_none());
         assert!(matches!(
             accounting.observe(owner(9), &entry(1, 12, Some(512))),
             Ok(ObservationOutcome::Duplicate { .. })
@@ -552,7 +563,7 @@ mod tests {
             Err(StopReason::QuantityOverflow)
         );
         assert_eq!(overflow.snapshot(), before);
-        assert!(overflow.workspace_snapshot(owner(9)).is_none());
+        assert!(overflow.root_snapshot(owner(9)).is_none());
         assert_eq!(
             overflow.observe(owner(9), &entry(2, 0, Some(0))),
             Ok(ObservationOutcome::File)
@@ -649,11 +660,11 @@ mod tests {
             false,
         );
         assert_eq!(
-            accounting.workspace_snapshot(owner(9)).unwrap().coverage,
+            accounting.root_snapshot(owner(9)).unwrap().coverage,
             Coverage::Partial
         );
         assert_eq!(
-            accounting.workspace_snapshot(owner(7)).unwrap().coverage,
+            accounting.root_snapshot(owner(7)).unwrap().coverage,
             Coverage::Partial
         );
     }
@@ -670,7 +681,7 @@ mod tests {
         accounting.finish_directory(identity, Coverage::CompleteWithinPolicy, false);
         accounting.observe(owner(9), &directory).unwrap();
         assert_eq!(
-            accounting.workspace_snapshot(owner(9)).unwrap().coverage,
+            accounting.root_snapshot(owner(9)).unwrap().coverage,
             Coverage::CompleteWithinPolicy
         );
         accounting.finish_directory(identity, Coverage::CompleteWithinPolicy, true);
@@ -684,7 +695,7 @@ mod tests {
             })
         );
         for id in [7, 9, 11] {
-            let snapshot = accounting.workspace_snapshot(owner(id)).unwrap();
+            let snapshot = accounting.root_snapshot(owner(id)).unwrap();
             assert_eq!(snapshot.coverage, Coverage::Partial);
             assert_eq!(
                 snapshot.metrics.logical_coverage,

@@ -44,12 +44,56 @@ export type ScanDiagnosticCode =
   | 'outside_read_scope'
   | 'unrepresentable_name'
   | 'allocation_unknown'
-  | 'depth_limit';
+  | 'depth_limit'
+  | 'provider_evidence_missing'
+  | 'provider_entry_excluded'
+  | 'provider_probe_limit'
+  | 'provider_sample_limit';
 export interface ScanRequest {
   requestId: string;
   expectedEpoch: string;
   workspaceIds: string[];
   mode: ScanMode;
+}
+export type DeveloperToolsScanRequest = Omit<ScanRequest, 'workspaceIds'>;
+export type ProviderRootId =
+  | 'npm_cacache'
+  | 'yarn_classic_v6'
+  | 'yarn_modern_global'
+  | 'pnpm_store_v10'
+  | 'pnpm_store_v11';
+export interface ProviderResult {
+  rootId: ProviderRootId;
+  providerId: 'npm' | 'yarn' | 'pnpm';
+  artifactKind: 'package_cache' | 'package_store';
+  category: 'javascript.package_storage';
+  locationLabel: string;
+  outcome:
+    'missing' | 'unverified' | 'unavailable' | 'measured' | 'not_attempted';
+  evidence: (
+    | 'npm_index_v5'
+    | 'yarn_classic_package'
+    | 'yarn_modern_archive'
+    | 'pnpm_index_directory'
+    | 'pnpm_index_database'
+  )[];
+  metrics: ScanMetrics | null;
+  coverage: Coverage;
+  proposedProtection: 'review' | 'protected';
+  validatedProtection: {
+    safetyLevel: 'protected';
+    policyVersion: 'javascript-cache-observation-v1';
+    allowedActions: [];
+    reclaimability: 'unknown';
+  };
+  explanation:
+    | 'default_location_missing'
+    | 'unsupported_evidence'
+    | 'measurement_unavailable'
+    | 'recognized_protected_cache'
+    | 'not_attempted'
+    | 'invalid_measurement';
+  coveredByRootIds: ProviderRootId[];
 }
 export interface ScanStatus {
   epoch: string;
@@ -86,6 +130,7 @@ export interface WorkspaceScanResult {
   coveredByWorkspaceIds: string[];
 }
 export interface ScanDiagnostic {
+  providerRootId?: ProviderRootId;
   workspaceId: string | null;
   code: ScanDiagnosticCode;
   severity: 'info' | 'warning' | 'error';
@@ -106,6 +151,7 @@ export interface ScanSnapshot {
   failure: ScanFailure | null;
   entryAttempts: DecimalQuantity;
   workspaces: WorkspaceScanResult[];
+  developerTools?: { variants: ProviderResult[] };
   metrics: ScanMetrics;
   coverage: Coverage;
   protection: {
@@ -180,6 +226,12 @@ export function startWorkspaceScan(
   invokeFn: ScanInvoke = invoke,
 ): Promise<ScanSnapshot> {
   return command('start_workspace_scan', invokeFn, { request });
+}
+export function startDeveloperToolsScan(
+  request: DeveloperToolsScanRequest,
+  invokeFn: ScanInvoke = invoke,
+): Promise<ScanSnapshot> {
+  return command('start_developer_tools_scan', invokeFn, { request });
 }
 export function getWorkspaceScan(
   invokeFn: ScanInvoke = invoke,

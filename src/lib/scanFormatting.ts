@@ -1,3 +1,4 @@
+import type { Coverage, ProviderRootId } from './scans';
 /** Display precision never passes through floating point. Exact bytes accompany it. */
 export function formatScanBytes(value: string | null): string {
   if (value === null) return 'Not available';
@@ -18,3 +19,17 @@ export function exactScanBytes(value: string | null): string {
     ? 'Not available'
     : `${BigInt(value).toLocaleString('en-US')} bytes`;
 }
+
+export const providerLabels = {
+  npm_cacache: 'npm cache content-v2',
+  yarn_classic_v6: 'Yarn Classic v6 registry packages',
+  yarn_modern_global: 'Modern Yarn global cache archives',
+  pnpm_store_v10: 'pnpm v10 store files',
+  pnpm_store_v11: 'pnpm v11 store files',
+} satisfies Record<ProviderRootId, string>;
+
+export const coverageLabels: Record<Coverage, string> = {
+  complete_within_policy: 'Complete within declared scope',
+  partial: 'Partial',
+  unavailable: 'Not available',
+};

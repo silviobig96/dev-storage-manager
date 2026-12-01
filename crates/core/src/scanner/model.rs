@@ -1,7 +1,13 @@
 use super::MeasurementProtection;
-use crate::workspaces::WorkspaceId;
+use super::SafetyLevel;
+use crate::providers::{
+    catalog, validate_provider_observation, ProviderMarker, ProviderObservation, ProviderOutcome,
+    ProviderResult, ProviderRootId,
+};
+use crate::workspaces::{StoredWorkspace, WorkspaceId};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::ffi::{OsStr, OsString};
 
 /// Fixed native identity, never a path or transport token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,6 +16,199 @@ pub struct ObjectIdentity {
     pub file_id: u64,
     pub birth_seconds: i64,
     pub birth_nanoseconds: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScanRootKey {
+    Workspace(WorkspaceId),
+    Provider(ProviderRootId),
+}
+
+#[derive(Debug, Clone)]
+pub enum ScanRoot {
+    Workspace(StoredWorkspace),
+    Provider(ProviderRootProof),
+}
+
+impl ScanRoot {
+    pub fn key(&self) -> ScanRootKey {
+        match self {
+            Self::Workspace(root) => ScanRootKey::Workspace(root.id),
+            Self::Provider(proof) => ScanRootKey::Provider(proof.id),
+        }
+    }
+}
+
+/// Native-only metadata. The recipe fixes both the path depth and witness shape.
+#[derive(Debug, Clone)]
+pub struct ProviderRootProof {
+    id: ProviderRootId,
+    pub home: ObjectIdentity,
+    components: Box<[ObjectIdentity]>,
+    witness: Box<[(OsString, ObjectIdentity)]>,
+}
+
+impl ProviderRootProof {
+    pub fn new(
+        id: ProviderRootId,
+        home: ObjectIdentity,
+        components: Vec<ObjectIdentity>,
+        witness: Vec<(OsString, ObjectIdentity)>,
+    ) -> Option<Self> {
+        let spec = id.specification();
+        if components.len() != spec.components.len()
+            || witness.iter().any(|(name, _)| {
+                let bytes = name.as_encoded_bytes();
+                bytes.is_empty() || bytes.len() > 255 || bytes.contains(&b'/') || bytes.contains(&0)
+            })
+        {
+            return None;
+        }
+        match (spec.marker, witness.as_slice()) {
+            (
+                ProviderMarker::SiblingDirectory(name)
+                | ProviderMarker::SiblingMaterializedFile(name),
+                [(actual, _)],
+            ) if actual == name => {}
+            (ProviderMarker::YarnClassicPackage, [(package, _), (modules, _)])
+                if yarn_classic_name(package) && modules == "node_modules" => {}
+            (ProviderMarker::YarnModernArchive, [(archive, _)]) if yarn_modern_name(archive) => {}
+            _ => return None,
+        }
+        Some(Self {
+            id,
+            home,
+            components: components.into(),
+            witness: witness.into(),
+        })
+    }
+    pub fn id(&self) -> ProviderRootId {
+        self.id
+    }
+    pub fn components(&self) -> &[ObjectIdentity] {
+        &self.components
+    }
+    pub fn root_identity(&self) -> ObjectIdentity {
+        *self.components.last().expect("nonempty catalog recipe")
+    }
+    pub fn witness(&self) -> &[(OsString, ObjectIdentity)] {
+        &self.witness
+    }
+}
+
+fn yarn_classic_name(name: &OsStr) -> bool {
+    name.as_encoded_bytes()
+        .strip_prefix(b"npm-")
+        .is_some_and(|suffix| !suffix.is_empty())
+}
+
+fn yarn_modern_name(name: &OsStr) -> bool {
+    let Some(stem) = name.as_encoded_bytes().strip_suffix(b".zip") else {
+        return false;
+    };
+    let Some(dash) = stem.iter().rposition(|byte| *byte == b'-') else {
+        return false;
+    };
+    if dash == 0 {
+        return false;
+    }
+    let suffix = &stem[dash + 1..];
+    if suffix.len() == 10 && suffix.iter().all(u8::is_ascii_hexdigit) {
+        return true;
+    }
+    let digits = |value: &[u8]| !value.is_empty() && value.iter().all(u8::is_ascii_digit);
+    match suffix.iter().position(|byte| *byte == b'c') {
+        Some(c) => digits(&suffix[..c]) && digits(&suffix[c + 1..]),
+        None => digits(suffix),
+    }
+}
+
+/// Raw names can be rejected before acquiring candidate metadata.
+pub fn provider_candidate_name(id: ProviderRootId, name: &OsStr) -> bool {
+    match id {
+        ProviderRootId::YarnClassicV6 => yarn_classic_name(name),
+        ProviderRootId::YarnModernGlobal => yarn_modern_name(name),
+        _ => true,
+    }
+}
+
+/// First-level admission is shared by sampled discovery and traversal.
+pub fn provider_entry_decision(
+    id: ProviderRootId,
+    name: &OsStr,
+    facts: &super::ReadFacts,
+) -> Option<super::ReadDecision> {
+    use super::{CloudFact, EntryKind, ReadDecision, ReadSkipReason, ScanReadPolicy};
+    match id {
+        ProviderRootId::YarnClassicV6
+            if !provider_candidate_name(id, name) || facts.kind != EntryKind::Directory =>
+        {
+            return None
+        }
+        ProviderRootId::YarnModernGlobal
+            if !provider_candidate_name(id, name) || facts.kind != EntryKind::RegularFile =>
+        {
+            return None
+        }
+        _ => {}
+    }
+    let decision = ScanReadPolicy::evaluate(facts);
+    if id == ProviderRootId::YarnModernGlobal
+        && decision == ReadDecision::MeasureMetadata
+        && facts.cloud == CloudFact::Dataless
+    {
+        Some(ReadDecision::Skip(ReadSkipReason::CloudNotMaterialized))
+    } else {
+        Some(decision)
+    }
+}
+
+/// Each phase gets its own 192-call allowance; every root in that phase shares it.
+#[derive(Debug, Default)]
+pub struct DiscoveryBudget {
+    native_calls: u16,
+    cursor_attempts: [u8; 5],
+}
+impl DiscoveryBudget {
+    const NATIVE_CALL_LIMIT: u16 = 192;
+    pub fn native_calls_exhausted(&self) -> bool {
+        self.native_calls == Self::NATIVE_CALL_LIMIT
+    }
+    pub fn charge_native_call(&mut self) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls_exhausted() {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        self.native_calls += 1;
+        Ok(())
+    }
+    pub fn charge_cursor_attempt(
+        &mut self,
+        root: ProviderRootId,
+    ) -> Result<(), ScanDiagnosticCode> {
+        let used = &mut self.cursor_attempts[root as usize];
+        if *used == 32 {
+            return Err(ScanDiagnosticCode::ProviderSampleLimit);
+        }
+        *used += 1;
+        Ok(())
+    }
+    /// Charge both counters atomically before the first raw read of a sample attempt.
+    pub fn charge_sample_call(&mut self, root: ProviderRootId) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls_exhausted() {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        self.charge_cursor_attempt(root)?;
+        self.charge_native_call()
+    }
+    pub fn cursor_attempts(&self) -> u64 {
+        self.cursor_attempts
+            .iter()
+            .map(|&count| u64::from(count))
+            .sum()
+    }
+    pub fn native_calls(&self) -> u16 {
+        self.native_calls
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +226,28 @@ pub enum ScanIoError {
     Stopped(StopReason),
 }
 
+#[derive(Debug)]
+pub enum ProviderProbe {
+    Missing,
+    Unverified(ScanDiagnosticCode),
+    Unavailable(ScanDiagnosticCode),
+    Verified(ProviderRootProof),
+}
+
+pub trait ProviderDiscovery: Send + Sync {
+    fn probe(
+        &self,
+        root: ProviderRootId,
+        control: &super::ScanControl,
+        budget: &mut DiscoveryBudget,
+    ) -> Result<ProviderProbe, StopReason>;
+}
+
 pub trait ScanIoControl: Send + Sync {
+    /// Last checkpoint before a native acquisition, including a failed call.
+    fn before_native_call(&self) -> Result<(), ScanIoError> {
+        self.checkpoint().map_err(ScanIoError::Stopped)
+    }
     fn checkpoint(&self) -> Result<(), StopReason>;
 }
 
@@ -37,7 +257,8 @@ pub trait ScanIoControl: Send + Sync {
 pub trait ScanFilesystem: Send + Sync {
     fn anchor_root(
         &self,
-        root: &crate::workspaces::StoredWorkspace,
+        root: &ScanRoot,
+        revalidation: Option<&mut DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError>;
 }
@@ -162,6 +383,73 @@ pub struct ScanRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeveloperToolsScanRequest {
+    pub request_id: ScanRequestId,
+    pub expected_epoch: ScanEpoch,
+    pub mode: ScanMode,
+}
+
+/// Each slot belongs to its catalog variant, even before any probes finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeveloperToolsResult {
+    variants: [ProviderResult; 5],
+}
+
+impl DeveloperToolsResult {
+    pub fn pending() -> Self {
+        Self {
+            variants: std::array::from_fn(|index| {
+                validate_provider_observation(&ProviderObservation {
+                    root_id: catalog()[index].root_id,
+                    outcome: ProviderOutcome::NotAttempted,
+                    evidence: None,
+                    metrics: None,
+                    coverage: Coverage::Unavailable,
+                    proposed_protection: SafetyLevel::Protected,
+                    covered_by_root_ids: vec![],
+                })
+            }),
+        }
+    }
+
+    pub fn update(&mut self, row: ProviderResult) {
+        let index = row.root_id() as usize;
+        self.variants[index] = row;
+    }
+
+    pub fn variants(&self) -> &[ProviderResult; 5] {
+        &self.variants
+    }
+
+    /// A stopped measurement retains observed facts with incomplete coverage.
+    pub fn mark_incomplete(&mut self) {
+        for row in &mut self.variants {
+            let Some(mut metrics) = row.metrics().cloned() else {
+                continue;
+            };
+            metrics.logical_coverage = Coverage::Partial;
+            metrics.unmeasured_bytes = None;
+            if metrics.allocation_measured_files.0 == 0 {
+                metrics.allocated_coverage = Coverage::Unavailable;
+                metrics.observed_allocated_bytes = None;
+            } else {
+                metrics.allocated_coverage = Coverage::Partial;
+            }
+            *row = validate_provider_observation(&ProviderObservation {
+                root_id: row.root_id(),
+                outcome: row.outcome(),
+                evidence: row.evidence().first().copied(),
+                metrics: Some(metrics),
+                coverage: Coverage::Partial,
+                proposed_protection: row.proposed_protection(),
+                covered_by_root_ids: row.covered_by_root_ids().to_vec(),
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStatus {
     pub epoch: ScanEpoch,
@@ -217,7 +505,7 @@ pub struct WorkspaceScanResult {
     pub covered_by_workspace_ids: Vec<WorkspaceId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanSnapshot {
     pub session_id: ScanSessionId,
@@ -236,6 +524,8 @@ pub struct ScanSnapshot {
     /// Issued cursor next_entry calls, including EOF/failure; not measured objects.
     pub entry_attempts: DecimalQuantity,
     pub workspaces: Vec<WorkspaceScanResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_tools: Option<DeveloperToolsResult>,
     pub metrics: ScanMetrics,
     pub coverage: Coverage,
     pub protection: MeasurementProtection,
@@ -253,6 +543,10 @@ pub enum DiagnosticSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanDiagnosticCode {
+    ProviderEvidenceMissing,
+    ProviderEntryExcluded,
+    ProviderProbeLimit,
+    ProviderSampleLimit,
     RootMissing,
     RootDenied,
     RootChanged,
@@ -283,6 +577,10 @@ pub enum ScanDiagnosticCode {
 impl ScanDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
+            Self::ProviderEvidenceMissing => "The required cache layout evidence was absent.",
+            Self::ProviderEntryExcluded => "An entry is outside this cache layout.",
+            Self::ProviderProbeLimit => "The provider metadata call limit was reached.",
+            Self::ProviderSampleLimit => "The provider marker sample limit was reached.",
             Self::RootMissing => "The workspace folder could not be found.",
             Self::RootDenied => "Access to the workspace folder was denied.",
             Self::RootChanged => "The workspace folder changed since it was selected.",
@@ -346,6 +644,7 @@ impl From<StopReason> for ScanDiagnosticCode {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanDiagnostic {
+    pub provider_root_id: Option<ProviderRootId>,
     pub workspace_id: Option<WorkspaceId>,
     pub code: ScanDiagnosticCode,
     pub severity: DiagnosticSeverity,
@@ -354,12 +653,29 @@ pub struct ScanDiagnostic {
 
 impl Serialize for ScanDiagnostic {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut value = serializer.serialize_struct("ScanDiagnostic", 5)?;
+        let mut value = serializer.serialize_struct(
+            "ScanDiagnostic",
+            5 + usize::from(self.provider_root_id.is_some()),
+        )?;
         value.serialize_field("workspaceId", &self.workspace_id)?;
         value.serialize_field("code", &self.code)?;
         value.serialize_field("severity", &self.severity)?;
         value.serialize_field("count", &self.count)?;
-        value.serialize_field("message", self.code.message())?;
+        let message = match (self.provider_root_id, self.code) {
+            (Some(_), ScanDiagnosticCode::RootMissing) => "The cache folder could not be found.",
+            (Some(_), ScanDiagnosticCode::RootDenied) => "Access to the cache folder was denied.",
+            (Some(_), ScanDiagnosticCode::RootChanged) => {
+                "The cache folder changed after discovery."
+            }
+            (Some(_), ScanDiagnosticCode::RootTooBroad) => {
+                "The cache folder is outside the allowed scope."
+            }
+            _ => self.code.message(),
+        };
+        value.serialize_field("message", message)?;
+        if let Some(id) = self.provider_root_id {
+            value.serialize_field("providerRootId", &id)?;
+        }
         value.end()
     }
 }
@@ -575,6 +891,56 @@ impl ScanLimits {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scan_provider_accounting_initialization_failure_preserves_discovery_diagnostics() {
+        use crate::scanner::tests::{identity, Filesystem};
+        use crate::scanner::{scan_roots_with_diagnostics, ScanControl, ScanDiagnostics};
+        let mode = ScanMode::Quick;
+        // This cannot represent a Vec allocation in bytes. try_reserve_exact
+        // reports capacity overflow before asking the system allocator for memory.
+        let limits = ScanLimits {
+            identity_slots: usize::MAX,
+            ..ScanLimits::for_mode(mode)
+        };
+        let mut diagnostics = ScanDiagnostics::new(limits).unwrap();
+        let denied = Some(ScanRootKey::Provider(ProviderRootId::YarnModernGlobal));
+        diagnostics
+            .record(
+                denied,
+                ScanDiagnosticCode::EntryDenied,
+                DiagnosticSeverity::Warning,
+            )
+            .unwrap();
+        let expected = diagnostics.snapshot();
+        let id = ProviderRootId::NpmCacache;
+        let fixed = identity(1);
+        let npm = ProviderRootProof::new(
+            id,
+            fixed,
+            vec![fixed; id.specification().components.len()],
+            vec![("index-v5".into(), fixed)],
+        )
+        .unwrap();
+        let fs = Filesystem::default();
+        let report = scan_roots_with_diagnostics(
+            vec![ScanRoot::Provider(npm)],
+            limits,
+            &fs,
+            &ScanControl::new(mode),
+            3,
+            diagnostics,
+            &mut |_| panic!("traversal started"),
+        );
+        assert_eq!(report.state, ScanState::Error);
+        assert_eq!(
+            report.failure.unwrap().code,
+            ScanErrorCode::ResourceUnavailable
+        );
+        assert_eq!(report.progress.entry_attempts.0, 3);
+        assert_eq!(report.progress.diagnostics, expected);
+        assert!(fs.counters.lock().unwrap().events.is_empty());
+    }
+
     // Catches rounding, numeric IPC, noncanonical forms and overflow acceptance.
     #[test]
     fn scan_contract_quantities_are_lossless_canonical_strings() {
@@ -716,6 +1082,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scan_provider_discovery_diagnostic_serialization_contains_only_fixed_copy() {
+        let diagnostic = ScanDiagnostic {
+            provider_root_id: None,
+            workspace_id: None,
+            code: ScanDiagnosticCode::ProviderEvidenceMissing,
+            severity: DiagnosticSeverity::Warning,
+            count: DecimalQuantity(1),
+        };
+        assert_eq!(
+            serde_json::to_value(diagnostic).unwrap(),
+            serde_json::json!({
+                "workspaceId": null, "code": "provider_evidence_missing", "severity": "warning",
+                "count": "1", "message": "The required cache layout evidence was absent."
+            })
+        );
+    }
+
     // Catches malformed/reused token representations and numeric token coercion.
     #[test]
     fn scan_contract_opaque_tokens_validate_canonical_components() {
@@ -812,7 +1196,26 @@ mod tests {
             "protection": {"safetyLevel": "protected", "policyVersion": "scanner-measurement-v1", "allowedActions": [], "reclaimability": "unknown"},
             "diagnostics": [{"workspaceId": "1", "code": "root_too_broad", "severity": "warning", "count": "1", "message": "Choose a narrower workspace folder to scan."}]
         });
-        let mut snapshot: ScanSnapshot = serde_json::from_value(json.clone()).unwrap();
+        let mut snapshot = ScanSnapshot {
+            session_id: serde_json::from_value(json["sessionId"].clone()).unwrap(),
+            request_id: serde_json::from_value(json["requestId"].clone()).unwrap(),
+            epoch: serde_json::from_value(json["epoch"].clone()).unwrap(),
+            mode: serde_json::from_value(json["mode"].clone()).unwrap(),
+            state: serde_json::from_value(json["state"].clone()).unwrap(),
+            revision: serde_json::from_value(json["revision"].clone()).unwrap(),
+            started_at: serde_json::from_value(json["startedAt"].clone()).unwrap(),
+            finished_at: serde_json::from_value(json["finishedAt"].clone()).unwrap(),
+            worker_active: serde_json::from_value(json["workerActive"].clone()).unwrap(),
+            stop_reason: serde_json::from_value(json["stopReason"].clone()).unwrap(),
+            failure: serde_json::from_value(json["failure"].clone()).unwrap(),
+            entry_attempts: serde_json::from_value(json["entryAttempts"].clone()).unwrap(),
+            workspaces: serde_json::from_value(json["workspaces"].clone()).unwrap(),
+            metrics: serde_json::from_value(json["metrics"].clone()).unwrap(),
+            coverage: serde_json::from_value(json["coverage"].clone()).unwrap(),
+            diagnostics: serde_json::from_value(json["diagnostics"].clone()).unwrap(),
+            protection: super::super::measurement_protection(),
+            developer_tools: None,
+        };
         assert_eq!(serde_json::to_value(&snapshot).unwrap(), json);
         snapshot.metrics.observed_allocated_bytes = Some(DecimalQuantity(0));
         snapshot.metrics.unmeasured_bytes = Some(DecimalQuantity(0));

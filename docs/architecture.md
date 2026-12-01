@@ -177,8 +177,8 @@ guarantee. Phase 03 adds the separately authorized manual scanner below.
 ## Phase 03 read-only scanner boundary
 
 The [scanner specification](superpowers/specs/2026-10-16-phase-03-scanner-core-design.md)
-and [task plan](superpowers/plans/2026-10-16-phase-03-scanner-core.md) are implemented
-through Tasks 1–10; final acceptance remains open. They add bounded metadata-only core traversal/accounting,
+and [task plan](superpowers/plans/2026-10-16-phase-03-scanner-core.md) describe
+the scanner accepted for development. They add bounded metadata-only core traversal/accounting,
 descriptor-relative macOS I/O, one application-owned session with frozen
 configuration, four main-authorized commands and minimal existing-view controls.
 Only explicit enabled workspace IDs resolve to scope; no content reads,
@@ -197,11 +197,22 @@ explicit intent, observed metrics and coverage in the existing two views.
 The isolated test executable proved inherited and new-command ACL rejection
 before production runner wiring. It reuses production registration and
 capabilities, never ships in app/DMG, and adds no product test mode or grants.
-Fresh native geometry/zoom/ACL evidence resolves the three tracked P02 obligations;
-current keyboard, normal-bundle smoke and human Phase 03 visual acceptance remain
-separate. See the [verification record](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md).
+Native geometry/zoom/ACL evidence resolves the three tracked P02 obligations.
+The [Phase 03 acceptance](superpowers/reviews/2026-10-16-phase-03-scanner-core-verification.md#human-acceptance-decision)
+defers new VoiceOver checks to Phase 05 and leaves distribution unapproved.
 The provider/history data flow above describes later product architecture, not
 extra Phase 03 functionality. No release or Phase 04 work is included.
+
+## Phase 04.1 provider boundary
+
+The [JavaScript providers design](superpowers/specs/2026-11-30-phase-04-1-javascript-providers-design.md)
+defines a closed npm/Yarn/pnpm registry and explicit tools-only scan. macOS
+probes approved default cache layouts by bounded descriptor-relative metadata.
+The existing scanner measures verified roots and the existing coordinator owns
+both scan intents, cancellation, accounting and resource limits. Rust core
+validates each provider finding and keeps it protected and observation-only.
+The IPC start accepts only request identity, epoch and mode. Query
+and cancel remain shared. Provider discovery and results stay in memory.
 
 ## UI verification boundary
 

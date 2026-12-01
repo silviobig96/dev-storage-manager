@@ -15,12 +15,12 @@ use std::{
     ptr::NonNull,
 };
 
-type ScanResult<T> = Result<T, ScanIoError>;
+pub(super) type ScanResult<T> = Result<T, ScanIoError>;
 
 fn diagnostic(code: ScanDiagnosticCode) -> ScanIoError {
     ScanIoError::Diagnostic(code)
 }
-fn unsupported() -> ScanIoError {
+pub(super) fn unsupported() -> ScanIoError {
     diagnostic(ScanDiagnosticCode::UnsupportedFilesystem)
 }
 fn changed() -> ScanIoError {
@@ -29,8 +29,11 @@ fn changed() -> ScanIoError {
 
 /// Includes calls nested inside a cursor operation. The owned result is dropped
 /// if the after-call checkpoint stops work (including open/fdopendir results).
-fn call<T>(control: &dyn ScanIoControl, action: impl FnOnce() -> ScanResult<T>) -> ScanResult<T> {
-    control.checkpoint().map_err(ScanIoError::Stopped)?;
+pub(super) fn call<T>(
+    control: &dyn ScanIoControl,
+    action: impl FnOnce() -> ScanResult<T>,
+) -> ScanResult<T> {
+    control.before_native_call()?;
     #[cfg(test)]
     tests::record(tests::Event::Call);
     let result = action();
@@ -69,18 +72,66 @@ fn io_error(error: io::Error, root: bool) -> ScanIoError {
     })
 }
 
-fn open(path: &Path, flags: i32, control: &dyn ScanIoControl) -> ScanResult<OwnedFd> {
-    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| unsupported())?;
-    call(control, || {
-        // SAFETY: valid NUL-terminated path; flags never create or write files.
-        let raw = unsafe { libc::open(path.as_ptr(), flags | libc::O_CLOEXEC) };
+pub(super) struct NativeFd {
+    fd: OwnedFd,
+    #[cfg(test)]
+    guard: tests::FdGuard,
+}
+impl AsRawFd for NativeFd {
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+}
+impl NativeFd {
+    fn acquired(raw: RawFd, flags: i32, root: bool) -> ScanResult<Self> {
         if raw < 0 {
-            return Err(io_error(io::Error::last_os_error(), true));
+            return Err(io_error(io::Error::last_os_error(), root));
         }
         #[cfg(test)]
         tests::record(tests::Event::Open { fd: raw, flags });
-        // SAFETY: unique successful open; owns and closes the descriptor.
-        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+        #[cfg(not(test))]
+        let _ = flags;
+        Ok(Self {
+            // SAFETY: unique successful open; owns and closes the descriptor.
+            fd: unsafe { OwnedFd::from_raw_fd(raw) },
+            #[cfg(test)]
+            guard: tests::FdGuard::acquired(),
+        })
+    }
+}
+
+pub(super) fn open(path: &Path, flags: i32, control: &dyn ScanIoControl) -> ScanResult<NativeFd> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| unsupported())?;
+    call(control, || {
+        // SAFETY: valid NUL-terminated path; flags never create or write files.
+        NativeFd::acquired(
+            unsafe { libc::open(path.as_ptr(), flags | libc::O_CLOEXEC) },
+            flags,
+            true,
+        )
+    })
+}
+
+pub(super) fn open_directory_at(
+    parent: RawFd,
+    name: &CStr,
+    access: i32,
+    control: &dyn ScanIoControl,
+) -> ScanResult<NativeFd> {
+    let flags = access | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    call(control, || {
+        #[cfg(test)]
+        tests::record(tests::Event::OpenAt {
+            parent,
+            name: name.to_bytes().to_vec(),
+            flags,
+        });
+        // SAFETY: live parent, NUL-terminated component; only directories are opened.
+        NativeFd::acquired(
+            unsafe { libc::openat(parent, name.as_ptr(), flags) },
+            flags,
+            false,
+        )
     })
 }
 
@@ -125,6 +176,27 @@ fn attributes(
     extended: u32,
     control: &dyn ScanIoControl,
 ) -> ScanResult<[u8; 128]> {
+    let bytes = attributes_sized(fd, name, common, volume, directory, extended, control)?;
+    #[cfg(test)]
+    let bytes = {
+        let mut patched = bytes;
+        if extended != 0 {
+            tests::alter_scope(&mut patched);
+        }
+        patched
+    };
+    Ok(bytes)
+}
+
+pub(super) fn attributes_sized<const N: usize>(
+    fd: RawFd,
+    name: Option<&CStr>,
+    common: u32,
+    volume: u32,
+    directory: u32,
+    extended: u32,
+    control: &dyn ScanIoControl,
+) -> ScanResult<[u8; N]> {
     call(control, || {
         let mut attrs = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
@@ -135,8 +207,15 @@ fn attributes(
             fileattr: 0,
             forkattr: extended,
         };
-        let mut bytes = [0; 128];
-        let options = libc::FSOPT_REPORT_FULLSIZE
+        let mut bytes = [0; N];
+        // Darwin otherwise may report one logical fsid for grouped APFS volumes.
+        let physical_device = if common & libc::ATTR_CMN_FSID != 0 {
+            libc::FSOPT_RETURN_REALDEV
+        } else {
+            0
+        };
+        let options = physical_device
+            | libc::FSOPT_REPORT_FULLSIZE
             | if extended != 0 {
                 libc::FSOPT_ATTR_CMN_EXTENDED
             } else {
@@ -174,15 +253,11 @@ fn attributes(
         if result < 0 {
             return Err(io_error(io::Error::last_os_error(), false));
         }
-        #[cfg(test)]
-        if extended != 0 {
-            tests::alter_scope(&mut bytes);
-        }
         Ok(bytes)
     })
 }
 
-fn volume(fd: RawFd, control: &dyn ScanIoControl) -> ScanResult<[u8; 16]> {
+pub(super) fn volume(fd: RawFd, control: &dyn ScanIoControl) -> ScanResult<[u8; 16]> {
     let bytes = attributes(
         fd,
         None,
@@ -238,40 +313,47 @@ impl AccountHome for NativeAccountHome {
         // getpwuid_r uses account metadata, never HOME or a project-root convention.
         // SAFETY: getuid takes no pointers and only reads the process credential.
         let uid = call(control, || Ok(unsafe { libc::getuid() }))?;
-        let home = call(control, || {
-            let mut value = MaybeUninit::<libc::passwd>::uninit();
-            let mut buffer = [0u8; 16 * 1024];
-            let mut result = std::ptr::null_mut();
-            // SAFETY: result points into the supplied buffer, kept alive while copied.
-            let error = unsafe {
-                libc::getpwuid_r(
-                    uid,
-                    value.as_mut_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    &mut result,
-                )
-            };
-            if error != 0 || result.is_null() {
-                return Err(unsupported());
-            }
-            // SAFETY: getpwuid_r succeeded and returned a passwd in live storage.
-            let value = unsafe { value.assume_init() };
-            if value.pw_dir.is_null() {
-                return Err(unsupported());
-            }
-            // SAFETY: pw_dir is a terminated string in getpwuid_r's live buffer.
-            let bytes = unsafe { CStr::from_ptr(value.pw_dir) }.to_bytes();
-            let home = std::path::PathBuf::from(OsString::from_vec(bytes.to_vec()));
-            if !home.is_absolute() {
-                return Err(unsupported());
-            }
-            Ok(home)
-        })?;
+        let home = account_home_path(uid, control)?;
         // Only this metadata guard opens the account home. No enumeration/content.
         let fd = open(&home, libc::O_EVTONLY, control)?;
         descriptor_identity(fd.as_raw_fd(), control)
     }
+}
+
+pub(super) fn account_home_path(
+    uid: libc::uid_t,
+    control: &dyn ScanIoControl,
+) -> ScanResult<std::path::PathBuf> {
+    call(control, || {
+        let mut value = MaybeUninit::<libc::passwd>::uninit();
+        let mut buffer = [0u8; 16 * 1024];
+        let mut result = std::ptr::null_mut();
+        // SAFETY: result points into the supplied buffer, kept alive while copied.
+        let error = unsafe {
+            libc::getpwuid_r(
+                uid,
+                value.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if error != 0 || result.is_null() {
+            return Err(unsupported());
+        }
+        // SAFETY: getpwuid_r succeeded and returned a passwd in live storage.
+        let value = unsafe { value.assume_init() };
+        if value.pw_dir.is_null() {
+            return Err(unsupported());
+        }
+        // SAFETY: pw_dir is a terminated string in getpwuid_r's live buffer.
+        let bytes = unsafe { CStr::from_ptr(value.pw_dir) }.to_bytes();
+        let home = std::path::PathBuf::from(OsString::from_vec(bytes.to_vec()));
+        if !home.is_absolute() {
+            return Err(unsupported());
+        }
+        Ok(home)
+    })
 }
 
 pub(super) struct NativeFilesystem<H = NativeAccountHome> {
@@ -288,9 +370,13 @@ impl Default for NativeFilesystem {
 impl<H: AccountHome> ScanFilesystem for NativeFilesystem<H> {
     fn anchor_root(
         &self,
-        root: &StoredWorkspace,
+        root: &ScanRoot,
+        budget: Option<&mut DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> ScanResult<Box<dyn ScanDirectory>> {
+        let ScanRoot::Workspace(root) = root else {
+            return super::providers::NativeProviders::default().anchor_root(root, budget, control);
+        };
         self.anchor(root, control).map_err(|error| match error {
             ScanIoError::Diagnostic(ScanDiagnosticCode::EntryMissing) => {
                 diagnostic(ScanDiagnosticCode::RootMissing)
@@ -360,8 +446,8 @@ impl<H: AccountHome> NativeFilesystem<H> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MountIdentity([i32; 2]);
-fn mount_info(fd: RawFd, control: &dyn ScanIoControl) -> ScanResult<MountIdentity> {
+pub(super) struct MountIdentity(pub(super) [i32; 2]);
+pub(super) fn mount_info(fd: RawFd, control: &dyn ScanIoControl) -> ScanResult<MountIdentity> {
     call(control, || {
         let mut value = MaybeUninit::<libc::statfs>::uninit();
         // SAFETY: correctly sized native output and live descriptor.
@@ -392,7 +478,7 @@ fn kind(value: &libc::stat) -> EntryKind {
     }
 }
 
-fn component(name: &OsStr) -> ScanResult<CString> {
+pub(super) fn component(name: &OsStr) -> ScanResult<CString> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
         return Err(changed());
@@ -410,8 +496,8 @@ fn native_name(entry: &libc::dirent) -> ScanResult<OsString> {
 }
 
 // These flags are not exported by locked libc; Darwin sys/stat.h defines them.
-const EF_IS_SYNC_ROOT: u64 = 0x4;
-const SF_DATALESS: u32 = 0x4000_0000;
+pub(super) const EF_IS_SYNC_ROOT: u64 = 0x4;
+pub(super) const SF_DATALESS: u32 = 0x4000_0000;
 
 fn scope_facts(
     fd: RawFd,
@@ -562,9 +648,11 @@ fn allocation(blocks: Option<i64>, cloud: CloudFact) -> ScanResult<Option<u64>> 
         .transpose()
 }
 
-struct DirectoryHandle {
+pub(super) struct DirectoryHandle {
+    #[cfg(test)]
+    _guard: tests::FdGuard,
     pointer: NonNull<libc::DIR>,
-    fd: RawFd,
+    pub(super) fd: RawFd,
 }
 // SAFETY: the DIR stream has a unique owner; no concurrent access is exposed.
 unsafe impl Send for DirectoryHandle {}
@@ -579,7 +667,62 @@ impl Drop for DirectoryHandle {
     }
 }
 
-struct Cursor {
+impl DirectoryHandle {
+    pub(super) fn new(fd: NativeFd, control: &dyn ScanIoControl) -> ScanResult<Self> {
+        call(control, || {
+            // SAFETY: owned directory fd; only fdopendir success transfers ownership.
+            let pointer = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+            let pointer =
+                NonNull::new(pointer).ok_or_else(|| io_error(io::Error::last_os_error(), false))?;
+            Ok(DirectoryHandle {
+                pointer,
+                fd: fd.fd.into_raw_fd(),
+                #[cfg(test)]
+                _guard: fd.guard,
+            })
+        })
+    }
+    pub(super) fn next_name<'a>(
+        &mut self,
+        first: &'a dyn ScanIoControl,
+        rest: &'a dyn ScanIoControl,
+    ) -> ScanResult<Option<OsString>> {
+        let mut io = first;
+        loop {
+            let name = call(io, || {
+                #[cfg(test)]
+                tests::record(tests::Event::Enumerate(self.fd));
+                // SAFETY: unique live DIR; errno is thread-local. Copy bytes before
+                // the next readdir can invalidate the returned entry.
+                unsafe {
+                    *libc::__error() = 0;
+                    let entry = libc::readdir(self.pointer.as_ptr());
+                    #[cfg(test)]
+                    tests::after_read()?;
+                    if entry.is_null() {
+                        let error = *libc::__error();
+                        return if error == 0 {
+                            Ok(None)
+                        } else {
+                            Err(io_error(io::Error::from_raw_os_error(error), false))
+                        };
+                    }
+                    native_name(&*entry).map(Some)
+                }
+            })?;
+            let Some(name) = name else {
+                return Ok(None);
+            };
+            if name == "." || name == ".." {
+                io = rest;
+                continue;
+            }
+            return Ok(Some(name));
+        }
+    }
+}
+
+pub(super) struct Cursor {
     directory: DirectoryHandle,
     identity: ObjectIdentity,
     mount: MountIdentity,
@@ -588,8 +731,8 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn new(
-        fd: OwnedFd,
+    pub(super) fn new(
+        fd: NativeFd,
         expected: ObjectIdentity,
         mount: MountIdentity,
         control: &dyn ScanIoControl,
@@ -610,16 +753,7 @@ impl Cursor {
             initial.st_dev,
             control,
         )?)?;
-        let directory = call(control, || {
-            // SAFETY: owned directory fd; only fdopendir success transfers ownership.
-            let pointer = unsafe { libc::fdopendir(fd.as_raw_fd()) };
-            let pointer =
-                NonNull::new(pointer).ok_or_else(|| io_error(io::Error::last_os_error(), false))?;
-            Ok(DirectoryHandle {
-                pointer,
-                fd: fd.into_raw_fd(),
-            })
-        })?;
+        let directory = DirectoryHandle::new(fd, control)?;
         Ok(Self {
             directory,
             identity: expected,
@@ -668,65 +802,41 @@ impl ScanDirectory for Cursor {
         if self.ended {
             return Ok(None);
         }
-        loop {
-            let name = call(control, || {
-                #[cfg(test)]
-                tests::record(tests::Event::Enumerate(self.directory.fd));
-                // SAFETY: unique live DIR; errno is thread-local. Copy bytes before
-                // the next readdir can invalidate the returned entry.
-                unsafe {
-                    *libc::__error() = 0;
-                    let entry = libc::readdir(self.directory.pointer.as_ptr());
-                    if entry.is_null() {
-                        let error = *libc::__error();
-                        return if error == 0 {
-                            Ok(None)
-                        } else {
-                            Err(io_error(io::Error::from_raw_os_error(error), false))
-                        };
-                    }
-                    native_name(&*entry).map(Some)
-                }
-            })?;
-            let Some(name) = name else {
-                self.ended = true;
-                return Ok(None);
-            };
-            if name == "." || name == ".." {
-                continue;
-            }
-            let native = component(&name)?;
-            let value = stat(self.directory.fd, Some(&native), control)?;
-            let facts = scope_facts(
-                self.directory.fd,
-                Some(&native),
-                &value,
-                self.initial.st_dev,
-                control,
-            )?;
-            let identity = if facts.mount == MountFact::Same {
-                Some(object_id(&value, self.identity.volume_uuid)?)
-            } else {
-                None
-            };
-            let logical_bytes = if facts.kind == EntryKind::RegularFile {
-                u64::try_from(value.st_size).ok()
-            } else {
-                None
-            };
-            let allocated_bytes = if facts.kind == EntryKind::RegularFile {
-                allocation(Some(value.st_blocks), facts.cloud)?
-            } else {
-                None
-            };
-            return Ok(Some(ScanEntry {
-                name,
-                identity,
-                facts,
-                logical_bytes,
-                allocated_bytes,
-            }));
-        }
+        let Some(name) = self.directory.next_name(control, control)? else {
+            self.ended = true;
+            return Ok(None);
+        };
+        let native = component(&name)?;
+        let value = stat(self.directory.fd, Some(&native), control)?;
+        let facts = scope_facts(
+            self.directory.fd,
+            Some(&native),
+            &value,
+            self.initial.st_dev,
+            control,
+        )?;
+        let identity = if facts.mount == MountFact::Same {
+            Some(object_id(&value, self.identity.volume_uuid)?)
+        } else {
+            None
+        };
+        let logical_bytes = if facts.kind == EntryKind::RegularFile {
+            u64::try_from(value.st_size).ok()
+        } else {
+            None
+        };
+        let allocated_bytes = if facts.kind == EntryKind::RegularFile {
+            allocation(Some(value.st_blocks), facts.cloud)?
+        } else {
+            None
+        };
+        Ok(Some(ScanEntry {
+            name,
+            identity,
+            facts,
+            logical_bytes,
+            allocated_bytes,
+        }))
     }
     fn open_child(
         &mut self,
@@ -737,33 +847,7 @@ impl ScanDirectory for Cursor {
         self.active(control)?;
         let expected = entry.identity.ok_or_else(unsupported)?;
         let name = component(&entry.name)?;
-        let fd = call(control, || {
-            #[cfg(test)]
-            tests::record(tests::Event::OpenAt {
-                parent: self.directory.fd,
-                name: name.to_bytes().to_vec(),
-                flags: libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            });
-            // SAFETY: checked single name, live parent. Only directories are opened,
-            // and O_NOFOLLOW rejects symlink substitution atomically with openat.
-            let raw = unsafe {
-                libc::openat(
-                    self.directory.fd,
-                    name.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if raw < 0 {
-                return Err(io_error(io::Error::last_os_error(), false));
-            }
-            #[cfg(test)]
-            tests::record(tests::Event::Open {
-                fd: raw,
-                flags: libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            });
-            // SAFETY: uniquely owned descriptor from successful openat.
-            Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-        })?;
+        let fd = open_directory_at(self.directory.fd, &name, libc::O_RDONLY, control)?;
         let child = Cursor::new(fd, expected, self.mount, control)?;
         self.verify_link(entry, &child.identity, control)?;
         Ok(Box::new(child))
@@ -801,7 +885,7 @@ impl ScanDirectory for Cursor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use dev_storage_core::workspaces::{StoredWorkspace, WorkspaceId};
     use std::{
@@ -811,7 +895,7 @@ mod tests {
     };
 
     #[derive(Debug, Clone)]
-    pub(super) enum Event {
+    pub(in super::super) enum Event {
         Call,
         Open {
             fd: RawFd,
@@ -831,6 +915,43 @@ mod tests {
         Closed(RawFd),
     }
     thread_local! { static EVENTS: std::cell::RefCell<Vec<Event>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    #[derive(Default)]
+    pub(in super::super) struct FdCounts {
+        pub(in super::super) live: std::sync::atomic::AtomicUsize,
+        pub(in super::super) peak: std::sync::atomic::AtomicUsize,
+    }
+    thread_local! { static FD_COUNTS: std::cell::RefCell<Option<std::sync::Arc<FdCounts>>> = const { std::cell::RefCell::new(None) }; }
+    pub(in super::super) fn count_descriptors() -> std::sync::Arc<FdCounts> {
+        let counts = std::sync::Arc::new(FdCounts::default());
+        FD_COUNTS.with(|slot| slot.replace(Some(counts.clone())));
+        counts
+    }
+    pub(super) struct FdGuard(Option<std::sync::Arc<FdCounts>>);
+    impl FdGuard {
+        pub(super) fn acquired() -> Self {
+            use std::sync::atomic::Ordering::SeqCst;
+            let counts = FD_COUNTS.with(|slot| slot.borrow().clone());
+            if let Some(c) = &counts {
+                c.peak.fetch_max(c.live.fetch_add(1, SeqCst) + 1, SeqCst);
+            }
+            Self(counts)
+        }
+    }
+    impl Drop for FdGuard {
+        fn drop(&mut self) {
+            if let Some(c) = &self.0 {
+                c.live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+    type ReadHook = Box<dyn FnOnce() -> ScanResult<()>>;
+    thread_local! { static READ_HOOK: std::cell::RefCell<Option<ReadHook>> = const { std::cell::RefCell::new(None) }; }
+    pub(in super::super) fn on_read(hook: impl FnOnce() -> ScanResult<()> + 'static) {
+        READ_HOOK.with(|stored| stored.replace(Some(Box::new(hook))));
+    }
+    pub(super) fn after_read() -> ScanResult<()> {
+        READ_HOOK.with(|stored| stored.take().map_or(Ok(()), |hook| hook()))
+    }
     type ScopePatch = fn(&mut [u8; 128]);
     thread_local! { static SCOPE_PATCH: std::cell::RefCell<Option<ScopePatch>> = const { std::cell::RefCell::new(None) }; }
     pub(super) fn alter_scope(bytes: &mut [u8; 128]) {
@@ -840,10 +961,17 @@ mod tests {
             }
         });
     }
-    pub(super) fn record(event: Event) {
-        EVENTS.with(|events| events.borrow_mut().push(event));
+    // Large native smoke fixtures count descriptors without retaining per-call events.
+    thread_local! { static TRACE_EVENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+    pub(in super::super) fn disable_event_trace() {
+        TRACE_EVENTS.with(|enabled| enabled.set(false));
     }
-    fn take_events() -> Vec<Event> {
+    pub(super) fn record(event: Event) {
+        if TRACE_EVENTS.with(|enabled| enabled.get()) {
+            EVENTS.with(|events| events.borrow_mut().push(event));
+        }
+    }
+    pub(in super::super) fn take_events() -> Vec<Event> {
         EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
     }
 
@@ -923,15 +1051,17 @@ mod tests {
         let selection = temp.path().join("selected");
         symlink(&root, &selection).unwrap();
         let stored = saved(&selection);
-        assert!(filesystem().anchor_root(&stored, &Running).is_ok());
+        assert!(filesystem()
+            .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+            .is_ok());
         fs::rename(&root, temp.path().join("moved")).unwrap();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootMissing))
         ));
         fs::create_dir(&root).unwrap();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
     }
@@ -946,7 +1076,7 @@ mod tests {
         fs::write(&root, b"replacement").unwrap();
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         assert!(!take_events()
@@ -968,7 +1098,7 @@ mod tests {
         symlink(&other, &alias).unwrap();
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         let events = take_events();
@@ -999,7 +1129,9 @@ mod tests {
         let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
         // SAFETY: controlled temporary fixture and a valid C string.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let mut cursor = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         take_events();
         let mut names = Vec::new();
         let mut links = 0;
@@ -1088,7 +1220,9 @@ mod tests {
         let root = temp.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("child")).unwrap();
-        let mut cursor = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         let entry = cursor.next_entry(&Running).unwrap().unwrap();
         fs::rename(root.join("child"), temp.path().join("moved")).unwrap();
         symlink(temp.path().join("moved"), root.join("child")).unwrap();
@@ -1102,7 +1236,9 @@ mod tests {
         let root2 = temp.path().join("root2");
         fs::create_dir(&root2).unwrap();
         fs::create_dir(root2.join("child")).unwrap();
-        let mut parent = filesystem().anchor_root(&saved(&root2), &Running).unwrap();
+        let mut parent = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root2)), None, &Running)
+            .unwrap();
         let entry = parent.next_entry(&Running).unwrap().unwrap();
         let child = parent.open_child(&entry, &Running).unwrap();
         fs::rename(root2.join("child"), temp.path().join("moved2")).unwrap();
@@ -1129,7 +1265,7 @@ mod tests {
             .set_len(16 * 1024 * 1024)
             .unwrap();
         let mut cursor = filesystem()
-            .anchor_root(&saved(temp.path()), &Running)
+            .anchor_root(&ScanRoot::Workspace(saved(temp.path())), None, &Running)
             .unwrap();
         let entry = cursor.next_entry(&Running).unwrap().unwrap();
         assert_eq!(entry.logical_bytes, Some(16 * 1024 * 1024));
@@ -1334,7 +1470,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let stored = saved(temp.path());
         take_events();
-        let cursor = filesystem().anchor_root(&stored, &Running).unwrap();
+        let cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+            .unwrap();
         let expected = cursor.identity();
         drop(cursor);
         let calls = take_events()
@@ -1349,7 +1487,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    filesystem().anchor_root(&stored, &control),
+                    filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &control),
                     Err(ScanIoError::Stopped(StopReason::Cancelled))
                 ),
                 "checkpoint {at}"
@@ -1385,14 +1523,16 @@ mod tests {
         )
         .unwrap();
         let root = saved(&temp.path().join("alias"));
-        let cursor = filesystem().anchor_root(&root, &Running).unwrap();
+        let cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(root.clone()), None, &Running)
+            .unwrap();
         let fs = NativeFilesystem {
             home: HomeIdentity(cursor.identity()),
         };
         drop(cursor);
         take_events();
         assert!(matches!(
-            fs.anchor_root(&root, &Running),
+            fs.anchor_root(&ScanRoot::Workspace(root.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootTooBroad))
         ));
         assert!(!take_events()
@@ -1423,7 +1563,7 @@ mod tests {
             SCOPE_PATCH.with(|slot| *slot.borrow_mut() = Some(patch));
             take_events();
             assert!(
-                matches!(filesystem().anchor_root(&stored, &Running), Err(ScanIoError::Diagnostic(actual)) if actual == code)
+                matches!(filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running), Err(ScanIoError::Diagnostic(actual)) if actual == code)
             );
             let events = take_events();
             assert!(!events.iter().any(|e| matches!(e, Event::Enumerate(_))));
@@ -1458,7 +1598,9 @@ mod tests {
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("external-sentinel"), b"unchanged").unwrap();
-        let mut parent = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut parent = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         let entry = parent.next_entry(&Running).unwrap().unwrap();
         let child = root.join("child");
         let moved = temp.path().join("moved");
@@ -1507,7 +1649,7 @@ mod tests {
         };
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &control),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &control),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         assert!(control.action.lock().unwrap().is_none());
@@ -1526,7 +1668,7 @@ mod tests {
             fs::create_dir(&path).unwrap();
         }
         let root = filesystem()
-            .anchor_root(&saved(temp.path()), &Running)
+            .anchor_root(&ScanRoot::Workspace(saved(temp.path())), None, &Running)
             .unwrap();
         take_events();
         let mut stack = vec![root];
@@ -1597,12 +1739,16 @@ mod tests {
         fs::create_dir(temp.path().join("child")).unwrap();
         let stored = saved(temp.path());
         let exercise = |operation: usize, control: &dyn ScanIoControl| {
-            let mut parent = filesystem().anchor_root(&stored, &Running).unwrap();
+            let mut parent = filesystem()
+                .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+                .unwrap();
             let entry = parent.next_entry(&Running).unwrap().unwrap();
             let child = parent.open_child(&entry, &Running).unwrap();
             let expected = child.identity();
             // next_entry needs its own fresh cursor, since the setup consumed the entry.
-            let mut next_cursor = filesystem().anchor_root(&stored, &Running).unwrap();
+            let mut next_cursor = filesystem()
+                .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+                .unwrap();
             take_events();
             let result = match operation {
                 0 => next_cursor.next_entry(control).map(|_| ()),
