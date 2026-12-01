@@ -37,6 +37,10 @@ pub(super) fn call<T>(
     #[cfg(test)]
     tests::record(tests::Event::Call);
     let result = action();
+    #[cfg(test)]
+    if result.is_err() {
+        tests::record(tests::Event::FailedCall);
+    }
     control.checkpoint().map_err(ScanIoError::Stopped)?;
     result
 }
@@ -135,7 +139,11 @@ pub(super) fn open_directory_at(
     })
 }
 
-fn stat(fd: RawFd, name: Option<&CStr>, control: &dyn ScanIoControl) -> ScanResult<libc::stat> {
+pub(super) fn stat(
+    fd: RawFd,
+    name: Option<&CStr>,
+    control: &dyn ScanIoControl,
+) -> ScanResult<libc::stat> {
     call(control, || {
         let mut value = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: output has the exact native size. A child is a checked single
@@ -198,6 +206,10 @@ pub(super) fn attributes_sized<const N: usize>(
     control: &dyn ScanIoControl,
 ) -> ScanResult<[u8; N]> {
     call(control, || {
+        #[cfg(test)]
+        if common & libc::ATTR_CMN_FILEID != 0 {
+            tests::record(tests::Event::IdentityAttributes);
+        }
         let mut attrs = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
             reserved: 0,
@@ -274,7 +286,7 @@ pub(super) fn volume(fd: RawFd, control: &dyn ScanIoControl) -> ScanResult<[u8; 
     Ok(uuid)
 }
 
-fn object_id(value: &libc::stat, volume_uuid: [u8; 16]) -> ScanResult<ObjectIdentity> {
+pub(super) fn object_id(value: &libc::stat, volume_uuid: [u8; 16]) -> ScanResult<ObjectIdentity> {
     if value.st_ino == 0 || !(0..1_000_000_000).contains(&value.st_birthtime_nsec) {
         return Err(unsupported());
     }
@@ -702,6 +714,8 @@ impl DirectoryHandle {
                     if entry.is_null() {
                         let error = *libc::__error();
                         return if error == 0 {
+                            #[cfg(test)]
+                            tests::record(tests::Event::Eof);
                             Ok(None)
                         } else {
                             Err(io_error(io::Error::from_raw_os_error(error), false))
@@ -714,6 +728,8 @@ impl DirectoryHandle {
                 return Ok(None);
             };
             if name == "." || name == ".." {
+                #[cfg(test)]
+                tests::record(tests::Event::Dot);
                 io = rest;
                 continue;
             }
@@ -897,6 +913,10 @@ pub(super) mod tests {
     #[derive(Debug, Clone)]
     pub(in super::super) enum Event {
         Call,
+        FailedCall,
+        IdentityAttributes,
+        Dot,
+        Eof,
         Open {
             fd: RawFd,
             flags: i32,
@@ -970,6 +990,15 @@ pub(super) mod tests {
         if TRACE_EVENTS.with(|enabled| enabled.get()) {
             EVENTS.with(|events| events.borrow_mut().push(event));
         }
+    }
+    pub(in super::super) fn issued_call_count() -> usize {
+        EVENTS.with(|events| {
+            events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, Event::Call))
+                .count()
+        })
     }
     pub(in super::super) fn take_events() -> Vec<Event> {
         EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
@@ -1205,7 +1234,11 @@ pub(super) mod tests {
                 Event::Closed(fd) => {
                     closed.insert(fd);
                 }
-                Event::Call => {}
+                Event::Call
+                | Event::FailedCall
+                | Event::IdentityAttributes
+                | Event::Dot
+                | Event::Eof => {}
             }
         }
         assert_eq!(child_opens, 4);

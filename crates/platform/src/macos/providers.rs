@@ -66,7 +66,7 @@ const COMMON: u32 =
 const EXTENDED: u32 = libc::ATTR_CMNEXT_EXT_FLAGS;
 const ATTRIBUTE_CAPACITY: usize = 128 + libc::MAXPATHLEN as usize;
 
-struct Object {
+pub(super) struct Object {
     kind: EntryKind,
     mount: MountIdentity,
     mount_root: bool,
@@ -74,9 +74,11 @@ struct Object {
     file_id: u64,
     seconds: i64,
     nanos: i64,
+    name: OsString,
+    mode: Option<u32>,
 }
 impl Object {
-    fn identity(&self, volume_uuid: [u8; 16]) -> ObjectIdentity {
+    pub(super) fn identity(&self, volume_uuid: [u8; 16]) -> ObjectIdentity {
         ObjectIdentity {
             volume_uuid,
             file_id: self.file_id,
@@ -84,9 +86,9 @@ impl Object {
             birth_nanoseconds: self.nanos,
         }
     }
-    fn require(&self, kind: EntryKind, parent: MountIdentity, allow_mount: bool) -> ScanResult<()> {
+    fn facts(&self, parent: MountIdentity, allow_mount: bool) -> ReadFacts {
         let boundary = self.mount_root || self.mount != parent;
-        let facts = ReadFacts {
+        ReadFacts {
             kind: self.kind,
             in_read_scope: true,
             filesystem_supported: true,
@@ -97,7 +99,23 @@ impl Object {
                 MountFact::Same
             },
             cloud: self.cloud,
-        };
+        }
+    }
+    pub(super) fn evidence(
+        &self,
+        directory: &Directory,
+    ) -> dev_storage_core::providers::RuntimeMarkerObservation<'_> {
+        dev_storage_core::providers::RuntimeMarkerObservation {
+            object: dev_storage_core::providers::RuntimeObjectEvidence {
+                identity: self.identity(directory.id.volume_uuid),
+                facts: self.facts(directory.mount, false),
+                observed_name: &self.name,
+            },
+            mode: self.mode,
+        }
+    }
+    fn require(&self, kind: EntryKind, parent: MountIdentity, allow_mount: bool) -> ScanResult<()> {
+        let facts = self.facts(parent, allow_mount);
         if let ReadDecision::Skip(why) = ScanReadPolicy::evaluate(&facts) {
             return Err(diagnostic(why.into()));
         }
@@ -116,19 +134,30 @@ impl Object {
 // name and valid persistent identity. Directory attributes are absent on files.
 // Fixed offsets after the length and returned masks: NAME 24, FSID 32, type
 // 40, birth timespec 44, flags 60, file ID 64, optional directory status 72,
-// then the extended flags. Variable name bytes follow all fixed attributes.
+// then the extended flags. The runtime marker adds a 4-byte ACCESSMASK at
+// offset 60 before flags. Variable name bytes follow all fixed attributes.
 fn observe(
     fd: RawFd,
     at: Option<&CStr>,
     expected: Option<&OsStr>,
-    io: &ProbeIo,
+    permissions: bool,
+    io: &dyn ScanIoControl,
 ) -> ScanResult<Object> {
+    let common = if permissions {
+        COMMON | libc::ATTR_CMN_ACCESSMASK
+    } else {
+        COMMON
+    };
+    let shift = if permissions { 4 } else { 0 };
     let bytes: [u8; ATTRIBUTE_CAPACITY] =
-        attributes_sized(fd, at, COMMON, 0, libc::ATTR_DIR_MOUNTSTATUS, EXTENDED, io)?;
+        attributes_sized(fd, at, common, 0, libc::ATTR_DIR_MOUNTSTATUS, EXTENDED, io)?;
     #[cfg(test)]
     let bytes = {
         let mut bytes = bytes;
         tests::patch_observation(expected, &mut bytes);
+        if permissions {
+            super::runtime_providers::tests::patch_marker(&mut bytes);
+        }
         bytes
     };
     let u32at = |off| {
@@ -149,11 +178,11 @@ fn observe(
         _ => EntryKind::Special,
     };
     let dir = kind == EntryKind::Directory;
-    let ext_offset = if dir { 76 } else { 72 };
+    let ext_offset = if dir { 76 } else { 72 } + shift;
     let fixed = ext_offset + 8;
     if length < fixed
         || length > bytes.len()
-        || u32at(4)? != COMMON
+        || u32at(4)? != common
         || u32at(8)? != 0
         || u32at(12)? != if dir { libc::ATTR_DIR_MOUNTSTATUS } else { 0 }
         || u32at(16)? != 0
@@ -175,14 +204,14 @@ fn observe(
         return Err(changed());
     }
     let mount = MountIdentity([u32at(32)? as i32, u32at(36)? as i32]);
-    let file_id = i64at(64)? as u64;
+    let file_id = i64at(64 + shift)? as u64;
     let nanos = i64at(52)?;
     if mount.0 == [0; 2] || file_id == 0 || !(0..1_000_000_000).contains(&nanos) {
         return Err(unsupported());
     }
     let cloud = if i64at(ext_offset)? as u64 & EF_IS_SYNC_ROOT != 0 {
         CloudFact::SyncRoot
-    } else if u32at(60)? & SF_DATALESS != 0 {
+    } else if u32at(60 + shift)? & SF_DATALESS != 0 {
         CloudFact::Dataless
     } else {
         CloudFact::Materialized
@@ -190,18 +219,22 @@ fn observe(
     Ok(Object {
         kind,
         mount,
-        mount_root: dir && u32at(72)? != 0,
+        mount_root: dir && u32at(72 + shift)? != 0,
         cloud,
         file_id,
         seconds: i64at(44)?,
         nanos,
+        name: OsStr::from_bytes(actual.to_bytes()).to_owned(),
+        mode: if permissions { Some(u32at(60)?) } else { None },
     })
 }
 
-struct Directory {
-    fd: NativeFd,
-    mount: MountIdentity,
-    id: ObjectIdentity,
+pub(super) struct Directory {
+    pub(super) fd: NativeFd,
+    pub(super) mount: MountIdentity,
+    pub(super) id: ObjectIdentity,
+    pub(super) name: OsString,
+    pub(super) facts: ReadFacts,
 }
 impl Directory {
     fn from_fd(
@@ -209,9 +242,9 @@ impl Directory {
         name: Option<&OsStr>,
         parent: Option<&Directory>,
         allow_mount: bool,
-        io: &ProbeIo,
+        io: &dyn ScanIoControl,
     ) -> ScanResult<Self> {
-        let obj = observe(fd.as_raw_fd(), None, name, io)?;
+        let obj = observe(fd.as_raw_fd(), None, name, false, io)?;
         obj.require(
             EntryKind::Directory,
             parent.map_or(obj.mount, |p| p.mount),
@@ -232,18 +265,53 @@ impl Directory {
             fd,
             mount: obj.mount,
             id: obj.identity(uuid),
+            facts: obj.facts(parent.map_or(obj.mount, |p| p.mount), allow_mount),
+            name: obj.name,
         })
     }
-    fn child(&self, name: &OsStr, allow_mount: bool, io: &ProbeIo) -> ScanResult<Self> {
+    pub(super) fn child(
+        &self,
+        name: &OsStr,
+        allow_mount: bool,
+        io: &dyn ScanIoControl,
+    ) -> ScanResult<Self> {
         let fd = open_directory_at(self.fd.as_raw_fd(), &component(name)?, libc::O_EVTONLY, io)?;
         Self::from_fd(fd, Some(name), Some(self), allow_mount, io)
     }
     fn marker(&self, name: &OsStr, kind: EntryKind, io: &ProbeIo) -> ScanResult<ObjectIdentity> {
-        let obj = observe(self.fd.as_raw_fd(), Some(&component(name)?), Some(name), io)?;
+        let obj = observe(
+            self.fd.as_raw_fd(),
+            Some(&component(name)?),
+            Some(name),
+            false,
+            io,
+        )?;
         obj.require(kind, self.mount, false)?;
         Ok(obj.identity(self.id.volume_uuid))
     }
-    fn readable(&self, io: &ProbeIo) -> ScanResult<NativeFd> {
+    pub(super) fn checked_readable(
+        fd: NativeFd,
+        prior: &Directory,
+        io: &dyn ScanIoControl,
+    ) -> ScanResult<NativeFd> {
+        let dir = Self::from_fd(fd, Some(&prior.name), Some(prior), false, io)?;
+        if dir.id != prior.id {
+            return Err(diagnostic(ScanDiagnosticCode::RuntimeParentChanged));
+        }
+        Ok(dir.fd)
+    }
+    pub(super) fn runtime_marker(&self, io: &dyn ScanIoControl) -> ScanResult<Object> {
+        let marker = observe(
+            self.fd.as_raw_fd(),
+            Some(c"node"),
+            Some(OsStr::new("node")),
+            true,
+            io,
+        )?;
+        marker.require(EntryKind::RegularFile, self.mount, false)?;
+        Ok(marker)
+    }
+    pub(super) fn readable(&self, io: &dyn ScanIoControl) -> ScanResult<NativeFd> {
         open_directory_at(self.fd.as_raw_fd(), c".", libc::O_RDONLY, io)
     }
 }
@@ -334,19 +402,31 @@ impl NativeProviders {
     pub(super) fn fixture(path: PathBuf) -> Self {
         Self { home: Some(path) }
     }
-    fn home_path(&self, io: &ProbeIo) -> ScanResult<PathBuf> {
+    fn home_path(
+        &self,
+        _meter_fixture_account: bool,
+        io: &dyn ScanIoControl,
+    ) -> ScanResult<PathBuf> {
         // SAFETY: credential accessors have no pointer arguments.
         let real = call(io, || Ok(unsafe { libc::getuid() }))?;
         let effective = call(io, || Ok(unsafe { libc::geteuid() }))?;
         credentials(real, effective)?;
         #[cfg(test)]
         if let Some(path) = &self.home {
+            if _meter_fixture_account {
+                // Exercise the actual account syscall; only the fixture path is opened.
+                let _ = account_home_path(real, io)?;
+            }
             return Ok(path.clone());
         }
         account_home_path(real, io)
     }
-    fn home(&self, io: &ProbeIo) -> ScanResult<Directory> {
-        let path = self.home_path(io)?;
+    pub(super) fn home(
+        &self,
+        max_components: Option<usize>,
+        io: &dyn ScanIoControl,
+    ) -> ScanResult<Directory> {
+        let path = self.home_path(max_components.is_some(), io)?;
         let bytes = path
             .as_os_str()
             .as_bytes()
@@ -356,6 +436,9 @@ impl NativeProviders {
             return Err(diagnostic(ScanDiagnosticCode::RootTooBroad));
         }
         // Do not let Path::components silently normalize "." or repeated "/".
+        if max_components.is_some_and(|limit| bytes.split(|b| *b == b'/').count() > limit) {
+            return Err(unsupported());
+        }
         let mut names = bytes.split(|b| *b == b'/').peekable();
         let fd = open(
             Path::new("/"),
@@ -375,7 +458,7 @@ impl NativeProviders {
         prior: Option<&ProviderRootProof>,
         io: &ProbeIo,
     ) -> ScanResult<(Directory, ProviderRootProof)> {
-        let mut parent = self.home(io).map_err(|e| match e {
+        let mut parent = self.home(None, io).map_err(|e| match e {
             ScanIoError::Diagnostic(
                 ScanDiagnosticCode::EntryMissing | ScanDiagnosticCode::RootMissing,
             ) => changed(),

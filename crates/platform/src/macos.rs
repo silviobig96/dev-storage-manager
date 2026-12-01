@@ -72,6 +72,15 @@ impl PlatformAdapter for MacOsAdapter {
 #[path = "macos/providers.rs"]
 mod providers;
 
+// Isolated until the scoped IPC authority checkpoint permits production wiring.
+#[cfg(target_os = "macos")]
+#[allow(
+    dead_code,
+    reason = "isolated native adapter pending scoped IPC authority verification"
+)]
+#[path = "macos/runtime_providers.rs"]
+mod runtime_providers;
+
 impl MacOsAdapter {
     pub fn provider_discovery(&self) -> Box<dyn dev_storage_core::scanner::ProviderDiscovery> {
         #[cfg(target_os = "macos")]
