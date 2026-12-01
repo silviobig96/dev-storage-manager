@@ -48,14 +48,67 @@ export type ScanDiagnosticCode =
   | 'provider_evidence_missing'
   | 'provider_entry_excluded'
   | 'provider_probe_limit'
-  | 'provider_sample_limit';
+  | 'provider_sample_limit'
+  | 'runtime_name_limit'
+  | 'runtime_candidate_limit'
+  | 'runtime_parent_changed';
 export interface ScanRequest {
   requestId: string;
   expectedEpoch: string;
   workspaceIds: string[];
   mode: ScanMode;
 }
-export type DeveloperToolsScanRequest = Omit<ScanRequest, 'workspaceIds'>;
+export type ProviderGroup = 'javascript_caches' | 'node_runtimes';
+export type ProviderScanRequest = Omit<ScanRequest, 'workspaceIds'> & {
+  group: ProviderGroup;
+};
+export type RuntimeManager = 'nvm' | 'fnm' | 'volta';
+export type RuntimeLayout =
+  | 'nvm_default'
+  | 'fnm_xdg_default'
+  | 'fnm_legacy_home'
+  | 'fnm_apple_data'
+  | 'volta_default';
+export interface RuntimeVersionKey {
+  manager: RuntimeManager;
+  layout: RuntimeLayout;
+  version: string;
+}
+export interface RuntimeVersionResult extends RuntimeVersionKey {
+  artifact: 'node_runtime_directory';
+  evidence: 'executable_node_marker';
+  outcome: 'measured' | 'unavailable' | 'not_attempted';
+  metrics: ScanMetrics | null;
+  coverage: Coverage;
+  coveredBy: RuntimeVersionKey[];
+  validatedProtection: {
+    safetyLevel: 'protected';
+    policyVersion: 'node-runtime-observation-v1';
+    allowedActions: readonly [];
+    reclaimability: 'unknown';
+  };
+}
+export interface RuntimeLocation {
+  layout: RuntimeLayout;
+  outcome:
+    | 'checked'
+    | 'missing'
+    | 'unverified'
+    | 'unavailable'
+    | 'limited'
+    | 'not_attempted';
+  policyExcludedEntries: DecimalQuantity;
+  unverifiedCandidates: DecimalQuantity;
+  unavailableCandidates: DecimalQuantity;
+  cappedCandidates: DecimalQuantity;
+}
+export interface RuntimeManagerResult {
+  manager: RuntimeManager;
+  locations: RuntimeLocation[];
+  versions: RuntimeVersionResult[];
+  metrics: ScanMetrics | null;
+  coverage: Coverage;
+}
 export type ProviderRootId =
   | 'npm_cacache'
   | 'yarn_classic_v6'
@@ -130,6 +183,7 @@ export interface WorkspaceScanResult {
   coveredByWorkspaceIds: string[];
 }
 export interface ScanDiagnostic {
+  runtime?: Omit<RuntimeVersionKey, 'version'> & { version?: string };
   providerRootId?: ProviderRootId;
   workspaceId: string | null;
   code: ScanDiagnosticCode;
@@ -152,6 +206,7 @@ export interface ScanSnapshot {
   entryAttempts: DecimalQuantity;
   workspaces: WorkspaceScanResult[];
   developerTools?: { variants: ProviderResult[] };
+  nodeRuntimes?: { managers: RuntimeManagerResult[] };
   metrics: ScanMetrics;
   coverage: Coverage;
   protection: {
@@ -161,6 +216,25 @@ export interface ScanSnapshot {
     reclaimability: 'unknown';
   };
   diagnostics: ScanDiagnostic[];
+}
+/** The two native payload fields discriminate the scope on the shared status wire. */
+export function snapshotScope(snapshot: ScanSnapshot) {
+  if (
+    (snapshot.nodeRuntimes && snapshot.developerTools) ||
+    (snapshot.workspaces.length &&
+      (snapshot.nodeRuntimes || snapshot.developerTools))
+  )
+    throw new ScanCommandError('application_unavailable', 'transport');
+  if (snapshot.nodeRuntimes) return 'node_runtimes';
+  if (snapshot.developerTools) return 'javascript_caches';
+  return 'workspaces';
+}
+export function snapshotGroup(
+  snapshot: ScanSnapshot | null | undefined,
+): ProviderGroup | null {
+  if (!snapshot) return null;
+  const scope = snapshotScope(snapshot);
+  return scope === 'workspaces' ? null : scope;
 }
 const messages = {
   invalid_request: 'The scan request is invalid.',
@@ -227,11 +301,11 @@ export function startWorkspaceScan(
 ): Promise<ScanSnapshot> {
   return command('start_workspace_scan', invokeFn, { request });
 }
-export function startDeveloperToolsScan(
-  request: DeveloperToolsScanRequest,
+export function startProviderScan(
+  request: ProviderScanRequest,
   invokeFn: ScanInvoke = invoke,
 ): Promise<ScanSnapshot> {
-  return command('start_developer_tools_scan', invokeFn, { request });
+  return command('start_provider_scan', invokeFn, { request });
 }
 export function getWorkspaceScan(
   invokeFn: ScanInvoke = invoke,

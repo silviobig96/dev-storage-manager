@@ -39,3 +39,18 @@
   flex-wrap: wrap;
   column-gap: var(--space-5);
 }
+
+.scan-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin-block: var(--space-5);
+}
+.scan-group select {
+  max-width: 100%;
+}
+.runtime-manager h3 {
+  font-size: inherit;
+  margin-block: var(--space-6) var(--space-2);
+}

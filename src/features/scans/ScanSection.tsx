@@ -9,8 +9,12 @@ import {
   formatScanBytes,
   providerLabels,
   coverageLabels,
+  runtimeParents,
+  managerLabels,
 } from '../../lib/scanFormatting';
+import { snapshotGroup } from '../../lib/scans';
 import type {
+  Coverage,
   ScanDiagnosticCode,
   ScanMetrics,
   ScanMode,
@@ -81,6 +85,30 @@ function ByteValue({ value }: { value: string | null }) {
         <span className="scan-exact-bytes">{exactScanBytes(value)}</span>
       )}
     </span>
+  );
+}
+export function VariantMetric({
+  name,
+  coverage,
+  bytes,
+}: {
+  name: 'Logical' | 'Allocated';
+  coverage: Coverage;
+  bytes: string | null;
+}) {
+  const value = coverage === 'unavailable' ? null : bytes;
+  return (
+    <p className="variant-metric">
+      <span>
+        {name} · <span className="numeric">{formatScanBytes(value)}</span>
+      </span>
+      {value !== null && (
+        <span className="numeric">{exactScanBytes(value)}</span>
+      )}
+      <span>
+        {name} coverage: {coverageLabels[coverage]}
+      </span>
+    </p>
   );
 }
 export function Measurements({ metrics }: { metrics: ScanMetrics | null }) {
@@ -174,7 +202,7 @@ export function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
           <p>{[...reasons].join(', ')}.</p>
         </>
       )}
-      {!snapshot.developerTools &&
+      {!snapshotGroup(snapshot) &&
         inaccessible.some((code) => counts.has(code)) && (
           <p>
             Partial measurement — some folders could not be checked or changed
@@ -192,6 +220,13 @@ export function CoverageDetails({ snapshot }: { snapshot: ScanSnapshot }) {
         <ul className="scan-diagnostics">
           {snapshot.diagnostics.map((diagnostic, index) => (
             <li key={`${diagnostic.workspaceId}:${diagnostic.code}:${index}`}>
+              {diagnostic.runtime && (
+                <>
+                  {managerLabels[diagnostic.runtime.manager]}{' '}
+                  {diagnostic.runtime.version} ·{' '}
+                  {runtimeParents[diagnostic.runtime.layout]}:{' '}
+                </>
+              )}
               {diagnostic.providerRootId &&
                 providerLabels[diagnostic.providerRootId] + ': '}
               {diagnostic.workspaceId &&
@@ -263,7 +298,7 @@ export function ScanSection({
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const live = !!scan.snapshot?.workerActive;
-  const tools = !!scan.snapshot?.developerTools;
+  const tools = snapshotGroup(scan.snapshot);
   const workspacePending =
     scan.pendingStart?.scope === 'workspaces' ? scan.pendingStart : null;
   const tooMany = enabledIds.length > 32;

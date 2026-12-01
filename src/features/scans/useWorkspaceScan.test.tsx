@@ -533,20 +533,37 @@ it('recovers a live workspace worker without substituting a lost tools request',
   const { result } = renderHook(() => useWorkspaceScan());
   await flush();
   ipc.mockRejectedValueOnce('lost');
-  await act(() => result.current.startDeveloperTools('deep'));
+  await act(() =>
+    result.current.startDeveloperTools('deep', 'javascript_caches'),
+  );
   const payload = {
-    request: { requestId, expectedEpoch: 'p1-t1-g0', mode: 'deep' },
+    request: {
+      requestId,
+      expectedEpoch: 'p1-t1-g0',
+      mode: 'deep',
+      group: 'javascript_caches',
+    },
   };
-  expect(ipc.mock.calls[1]).toEqual(['start_developer_tools_scan', payload]);
+  expect(ipc.mock.calls[1]).toEqual(['start_provider_scan', payload]);
   const other = { ...snapshot, requestId: 'workspace-request' };
   ipc.mockResolvedValue({ epoch, session: other });
   await act(() => result.current.reconnect());
-  expect(result.current.pendingStart).toEqual({ scope: 'tools', mode: 'deep' });
+  expect(result.current.pendingStart).toEqual({
+    scope: 'tools',
+    mode: 'deep',
+    group: 'javascript_caches',
+  });
   await act(() => result.current.start(['1'], 'deep'));
   expect(ipc.mock.calls).toHaveLength(3);
-  await act(() => result.current.startDeveloperTools('deep'));
+  await act(() =>
+    result.current.startDeveloperTools('deep', 'javascript_caches'),
+  );
   expect(ipc.mock.calls).toHaveLength(3);
-  expect(result.current.pendingStart).toEqual({ scope: 'tools', mode: 'deep' });
+  expect(result.current.pendingStart).toEqual({
+    scope: 'tools',
+    mode: 'deep',
+    group: 'javascript_caches',
+  });
   await advance(249);
   expect(ipc.mock.calls).toHaveLength(3);
   await advance(1);
@@ -568,8 +585,10 @@ it('recovers a live workspace worker without substituting a lost tools request',
     developerTools: { variants: [] },
   };
   ipc.mockResolvedValueOnce(tools);
-  await act(() => result.current.startDeveloperTools('deep'));
-  expect(ipc.mock.calls[5]).toEqual(['start_developer_tools_scan', payload]);
+  await act(() =>
+    result.current.startDeveloperTools('deep', 'javascript_caches'),
+  );
+  expect(ipc.mock.calls[5]).toEqual(['start_provider_scan', payload]);
   expect(result.current.pendingStart).toBeNull();
   await advance(250);
   expect(result.current.snapshot).toEqual(tools);
@@ -592,11 +611,56 @@ it('keeps a workspace intent when a tools recovery returns the same UUID with an
     workspaceIds: ['7'],
     mode: 'quick',
   });
-  expect(result.current.snapshot).toEqual(tools);
-  await act(() => result.current.startDeveloperTools('quick'));
+  expect(result.current.snapshot).toBeNull();
+  await act(() =>
+    result.current.startDeveloperTools('quick', 'javascript_caches'),
+  );
   expect(ipc).toHaveBeenCalledTimes(3);
   ipc.mockRejectedValueOnce({ code: 'request_conflict' });
   await act(() => result.current.start(['7'], 'quick'));
   expect(ipc.mock.calls[3]).toEqual(ipc.mock.calls[1]);
+  expect(result.current.pendingStart).toBeNull();
+});
+
+it('retries a lost Node start with its original group, mode, ID and epoch after contradictory recovery', async () => {
+  const { result } = renderHook(() => useWorkspaceScan());
+  await flush();
+  ipc.mockRejectedValueOnce('lost');
+  await act(() => result.current.startDeveloperTools('deep', 'node_runtimes'));
+  const request = {
+    requestId,
+    expectedEpoch: 'p1-t1-g0',
+    mode: 'deep',
+    group: 'node_runtimes',
+  };
+  expect(ipc.mock.calls[1]).toEqual(['start_provider_scan', { request }]);
+  const node = { ...snapshot, mode: 'deep', nodeRuntimes: { managers: [] } };
+  for (const session of [
+    { ...snapshot, mode: 'deep', developerTools: { variants: [] } },
+    { ...node, mode: 'quick' },
+    { ...node, epoch: request.expectedEpoch },
+    { ...node, developerTools: { variants: [] } },
+  ]) {
+    ipc.mockResolvedValueOnce({ epoch: session.epoch, session });
+    await act(() => result.current.reconnect());
+    expect(result.current.pendingStart).toMatchObject({
+      mode: 'deep',
+      group: 'node_runtimes',
+    });
+    expect(result.current.snapshot).toBeNull();
+  }
+  await act(() =>
+    result.current.startDeveloperTools('deep', 'javascript_caches'),
+  );
+  ipc.mockResolvedValueOnce(node);
+  await act(() => result.current.startDeveloperTools('deep', 'node_runtimes'));
+  expect(
+    ipc.mock.calls.filter(([name]) => name === 'start_provider_scan'),
+  ).toEqual([
+    ['start_provider_scan', { request }],
+    ['start_provider_scan', { request }],
+  ]);
+  expect(uuid.mock.calls).toHaveLength(1);
+  expect(result.current.snapshot).toEqual(node);
   expect(result.current.pendingStart).toBeNull();
 });

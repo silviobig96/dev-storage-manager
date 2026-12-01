@@ -15,7 +15,7 @@ import { getAppHealth, type AppHealth } from './lib/desktop';
 import {
   getWorkspaceScan,
   startWorkspaceScan,
-  startDeveloperToolsScan,
+  startProviderScan,
   cancelWorkspaceScan,
 } from './lib/scans';
 
@@ -23,7 +23,7 @@ vi.mock('./lib/scans', async (original) => ({
   ...(await original<typeof import('./lib/scans')>()),
   getWorkspaceScan: vi.fn(),
   startWorkspaceScan: vi.fn(),
-  startDeveloperToolsScan: vi.fn(),
+  startProviderScan: vi.fn(),
   cancelWorkspaceScan: vi.fn(),
 }));
 
@@ -59,8 +59,8 @@ describe('App', () => {
     render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
     await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
-    expect(startDeveloperToolsScan).not.toHaveBeenCalled();
-    vi.mocked(startDeveloperToolsScan).mockImplementationOnce((request) =>
+    expect(startProviderScan).not.toHaveBeenCalled();
+    vi.mocked(startProviderScan).mockImplementationOnce((request) =>
       Promise.resolve(
         scanSnapshot({
           requestId: request.requestId,
@@ -88,8 +88,7 @@ describe('App', () => {
     ).toHaveFocus();
     vi.mocked(cancelWorkspaceScan).mockResolvedValueOnce(
       scanSnapshot({
-        requestId: vi.mocked(startDeveloperToolsScan).mock.calls[0]![0]
-          .requestId,
+        requestId: vi.mocked(startProviderScan).mock.calls[0]![0].requestId,
         workspaces: [],
         developerTools: { variants: [] },
         revision: '2',
@@ -275,7 +274,7 @@ describe('App', () => {
       .mockReset()
       .mockResolvedValue({ epoch: 'p1-t1-g0', session: null });
     vi.mocked(startWorkspaceScan).mockReset();
-    vi.mocked(startDeveloperToolsScan).mockReset();
+    vi.mocked(startProviderScan).mockReset();
     vi.mocked(cancelWorkspaceScan).mockReset();
     vi.mocked(getAppHealth).mockReset().mockResolvedValue(health);
     vi.mocked(listWorkspaces).mockReset().mockResolvedValue({

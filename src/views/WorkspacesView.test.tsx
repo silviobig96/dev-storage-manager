@@ -13,6 +13,7 @@ import { useWorkspaces } from '../features/workspaces/useWorkspaces';
 import * as api from '../lib/workspaces';
 import type { WorkspaceScanController } from '../features/scans/useWorkspaceScan';
 import {
+  runtimeSnapshot,
   providerVariants,
   providerRow,
   scanController,
@@ -108,6 +109,30 @@ afterEach(() => {
 });
 
 describe('Workspaces view', () => {
+  it('locates the active Node Runtimes scan while keeping workspace checks available', async () => {
+    render(
+      <Harness
+        scan={scanController({
+          snapshot: {
+            ...runtimeSnapshot(),
+            workerActive: true,
+            state: 'running',
+          },
+        })}
+      />,
+    );
+    expect(
+      await screen.findByText(/Node Runtimes scan is active in Overview/i),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Add workspace' }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: action('Check availability for') }),
+    ).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Cancel scan' })).toBeNull();
+    expect(screen.queryByText(/GiB/)).toBeNull();
+  });
   it('identifies an all-missing tools scan without claiming it measured data', async () => {
     render(
       <Harness

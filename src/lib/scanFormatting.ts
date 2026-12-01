@@ -1,4 +1,11 @@
-import type { Coverage, ProviderRootId } from './scans';
+import type {
+  Coverage,
+  ProviderRootId,
+  ProviderGroup,
+  RuntimeManager,
+  RuntimeLayout,
+  RuntimeVersionKey,
+} from './scans';
 /** Display precision never passes through floating point. Exact bytes accompany it. */
 export function formatScanBytes(value: string | null): string {
   if (value === null) return 'Not available';
@@ -33,3 +40,32 @@ export const coverageLabels: Record<Coverage, string> = {
   partial: 'Partial',
   unavailable: 'Not available',
 };
+
+export const groupLabels = {
+  javascript_caches: 'JavaScript Caches',
+  node_runtimes: 'Node Runtimes',
+} satisfies Record<ProviderGroup, string>;
+
+export const managerLabels = {
+  nvm: 'NVM',
+  fnm: 'fnm',
+  volta: 'Volta',
+} satisfies Record<RuntimeManager, string>;
+
+export const runtimeParents = {
+  nvm_default: '~/.nvm/versions/node',
+  fnm_xdg_default: '~/.local/share/fnm/node-versions',
+  fnm_legacy_home: '~/.fnm/node-versions',
+  fnm_apple_data: '~/Library/Application Support/fnm/node-versions',
+  volta_default: '~/.volta/tools/image/node',
+} satisfies Record<RuntimeLayout, string>;
+
+export function runtimePath(row: RuntimeVersionKey) {
+  const directory = row.manager === 'volta' ? row.version : 'v' + row.version;
+  return (
+    runtimeParents[row.layout] +
+    '/' +
+    directory +
+    (row.manager === 'fnm' ? '/installation' : '')
+  );
+}

@@ -1,3 +1,4 @@
+import { snapshotGroup } from '../lib/scans';
 import type { HealthState } from '../App';
 import { ContentHeader } from '../components/content/ContentHeader';
 import { Section } from '../components/content/Section';
@@ -38,7 +39,7 @@ export function OverviewView({
       {setup}
       <Section title="Storage overview">
         {scan &&
-        !scan.snapshot?.developerTools &&
+        !snapshotGroup(scan.snapshot) &&
         (scan.snapshot ||
           (scan.status !== 'ready' && scan.pendingStart?.scope !== 'tools')) ? (
           <>
@@ -59,7 +60,7 @@ export function OverviewView({
         ) : (
           <EmptyState
             title={
-              scan?.snapshot?.developerTools
+              snapshotGroup(scan?.snapshot)
                 ? 'No current workspace measurement'
                 : 'No storage analysis yet'
             }

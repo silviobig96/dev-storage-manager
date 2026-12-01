@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState, type Ref } from 'react';
 import type { WorkspacesController } from '../features/workspaces/useWorkspaces';
+import { snapshotGroup } from '../lib/scans';
+import { groupLabels } from '../lib/scanFormatting';
 import type { WorkspaceScanController } from '../features/scans/useWorkspaceScan';
 import {
   ScanSection,
@@ -29,6 +31,28 @@ interface Removal {
   neighbors: string[];
 }
 
+function toolsStatus(scan: WorkspaceScanController) {
+  const group = snapshotGroup(scan.snapshot);
+  if (group && scan.snapshot?.workerActive && scan.status === 'ready')
+    return group === 'node_runtimes'
+      ? 'Node Runtimes scan is active in Overview.'
+      : 'Developer tools scan is active in Overview.';
+  if (scan.pendingStart?.scope === 'tools')
+    return (
+      'Check the ' +
+      groupLabels[scan.pendingStart.group] +
+      ' request in Overview.'
+    );
+  if (scan.status !== 'ready')
+    return (
+      (group === 'node_runtimes' ? 'Node Runtimes' : 'Developer tools') +
+      ' scan status is unconfirmed. Check Overview.'
+    );
+  return group === 'node_runtimes'
+    ? 'The latest scan was a Node Runtimes scan.'
+    : 'The latest scan was a developer tools scan.';
+}
+
 export function WorkspacesView({
   workspaces,
   headingRef,
@@ -42,6 +66,9 @@ export function WorkspacesView({
   headingRef?: Ref<HTMLHeadingElement>;
   initialFeedback?: FeedbackNotice | null;
 }) {
+  const toolsGroup = snapshotGroup(scan?.snapshot);
+  const pendingTools =
+    scan?.pendingStart?.scope === 'tools' ? scan.pendingStart : null;
   const [announcement, setAnnouncement] = useState<FeedbackNotice | null>(
     initialFeedback,
   );
@@ -277,18 +304,14 @@ export function WorkspacesView({
           }
         />
       )}
-      {(scan?.snapshot?.developerTools ||
-        scan?.pendingStart?.scope === 'tools') && (
+      {scan && (toolsGroup || pendingTools) && (
         <div className="scan-summary">
           <p role="status" aria-live="polite" aria-atomic="true">
-            {scan.pendingStart?.scope === 'tools'
-              ? 'Check the developer tools request in Overview.'
-              : scan.status !== 'ready'
-                ? 'Developer tools scan status is unconfirmed. Check Overview.'
-                : scan.snapshot?.workerActive
-                  ? 'Developer tools scan is active in Overview.'
-                  : 'The latest scan was a developer tools scan.'}
+            {toolsStatus(scan)}
           </p>
+          {toolsGroup === 'javascript_caches' && (
+            <p>Scan group · JavaScript Caches</p>
+          )}
           {openTools && (
             <Button onClick={openTools}>
               Open Developer tools in Overview
