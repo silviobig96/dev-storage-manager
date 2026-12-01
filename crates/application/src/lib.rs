@@ -6,6 +6,8 @@ use thiserror::Error;
 
 mod activity;
 mod provider_scans;
+#[cfg(test)]
+mod runtime_test_fixture;
 mod scans;
 mod workspaces;
 pub use activity::{ActivityGate, WorkspaceChangeGuard};

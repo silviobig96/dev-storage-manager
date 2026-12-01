@@ -719,17 +719,16 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         &self,
         request: ProviderScanRequest,
     ) -> Result<ScanSnapshot, ScanFailure> {
-        let runner = self
+        let runners = self
             .scans
             .scoped_runners
             .as_ref()
-            .map(|runners| match request.group {
-                ProviderScanGroup::JavaScriptCaches => {
-                    Worker::JavaScriptCaches(runners.caches.clone())
-                }
-                ProviderScanGroup::NodeRuntimes => Worker::NodeRuntimes(runners.runtimes.clone()),
-            });
-        self.start_intent(ScanIntent::Provider(request), runner)
+            .ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))?;
+        let runner = match request.group {
+            ProviderScanGroup::JavaScriptCaches => Worker::JavaScriptCaches(runners.caches.clone()),
+            ProviderScanGroup::NodeRuntimes => Worker::NodeRuntimes(runners.runtimes.clone()),
+        };
+        self.start_intent(ScanIntent::Provider(request), Some(runner))
     }
     fn start_intent(
         &self,

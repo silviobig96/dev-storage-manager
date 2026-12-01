@@ -50,13 +50,14 @@ impl CountedRunner {
         &self,
         mode: ScanMode,
         rows: T,
+        metrics: ScanMetrics,
         publish: &mut dyn FnMut(ScanProgress, T),
     ) -> (ScanReport, T) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let progress = ScanProgress {
             workspaces: vec![],
-            metrics: empty_metrics(),
-            coverage: Coverage::Unavailable,
+            coverage: metrics.logical_coverage,
+            metrics,
             diagnostics: vec![],
             entry_attempts: DecimalQuantity(5),
         };
@@ -98,7 +99,7 @@ impl DeveloperToolsScanRunner for CountedRunner {
                 covered_by_root_ids: vec![],
             }));
         }
-        self.hold(mode, rows, publish)
+        self.hold(mode, rows, empty_metrics(), publish)
     }
 }
 
@@ -117,7 +118,30 @@ impl NodeRuntimesScanRunner for CountedRunner {
                 RuntimeLocationCounts::default(),
             );
         }
-        self.hold(mode, rows, publish)
+        rows.set_location(
+            RuntimeLayout::NvmDefault,
+            RuntimeLocationOutcome::Checked,
+            Default::default(),
+        );
+        let metrics = ScanMetrics {
+            unique_directories: DecimalQuantity(1),
+            observed_allocated_bytes: Some(DecimalQuantity(0)),
+            unmeasured_bytes: Some(DecimalQuantity(0)),
+            allocated_coverage: Coverage::CompleteWithinPolicy,
+            logical_coverage: Coverage::CompleteWithinPolicy,
+            ..empty_metrics()
+        };
+        let proof = crate::runtime_test_fixture::proof(RuntimeLayout::NvmDefault, 22);
+        assert!(rows.update(validate_runtime_observation(
+            &proof,
+            &RuntimeObservation::Measured {
+                metrics: metrics.clone(),
+                coverage: Coverage::CompleteWithinPolicy,
+                covered_by: vec![],
+            }
+        )));
+        rows.aggregate_managers().unwrap();
+        self.hold(mode, rows, metrics, publish)
     }
 }
 
@@ -162,30 +186,44 @@ fn harness(enable_scoped: bool) -> Harness {
 #[test]
 fn scan_scoped_provider_unavailable_until_installed_for_either_group() {
     let h = harness(false);
-    let request = request(&h.service, vec![], 1);
+    let original = request(&h.service, vec![], 1);
+    let stale = request(&h.service, vec![], 2);
     for route in [Route::Caches, Route::Runtimes] {
         assert_eq!(
-            route.start(&h.service, &request).unwrap_err().code,
+            route.start(&h.service, &original).unwrap_err().code,
             ScanErrorCode::ApplicationUnavailable
         );
     }
     let status = h.service.current_scan().unwrap();
-    assert_eq!(status.epoch, request.expected_epoch);
+    assert_eq!(status.epoch, original.expected_epoch);
     assert!(status.session.is_none());
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
-    Route::Legacy.start(&h.service, &request).unwrap();
+    Route::Legacy.start(&h.service, &original).unwrap();
     assert_eq!(
         h.entered.recv_timeout(Duration::from_secs(2)).unwrap(),
         (Route::Legacy, ScanMode::Quick)
     );
-    assert!(
-        Route::Caches
-            .start(&h.service, &request)
-            .unwrap()
-            .worker_active
-    );
+    let active = h.service.current_scan().unwrap();
+    assert_ne!(stale.expected_epoch, active.epoch);
+    let mut changed = original.clone();
+    changed.mode = ScanMode::Deep;
+    for route in [Route::Caches, Route::Runtimes] {
+        for req in [&original, &changed, &stale] {
+            assert_eq!(
+                route.start(&h.service, req).unwrap_err().code,
+                ScanErrorCode::ApplicationUnavailable
+            );
+        }
+    }
+    assert_eq!(h.service.current_scan().unwrap(), active);
     h.release.send(()).unwrap();
-    assert_eq!(wait_scan(&h.service).state, ScanState::Completed);
+    let done = wait_scan(&h.service);
+    assert_eq!(done.state, ScanState::Completed);
+    assert_eq!(
+        Route::Caches.start(&h.service, &original).unwrap_err().code,
+        ScanErrorCode::ApplicationUnavailable
+    );
+    assert_eq!(Route::Legacy.start(&h.service, &original).unwrap(), done);
     assert_eq!(h.calls.load(Ordering::SeqCst), 1);
 }
 
@@ -217,13 +255,18 @@ fn scan_scoped_provider_lost_start_recovers_and_replays_across_commands() {
                 .variants()
                 .iter()
                 .all(|r| r.outcome() == ProviderOutcome::Missing)),
-            Route::Runtimes => assert!(active
-                .node_runtimes()
-                .unwrap()
-                .managers()
-                .iter()
-                .flat_map(|manager| manager.locations())
-                .all(|r| r.outcome() == RuntimeLocationOutcome::Missing)),
+            Route::Runtimes => {
+                assert_eq!(active.state, ScanState::Running);
+                let nvm = &active.node_runtimes().unwrap().managers()[0];
+                assert_eq!(
+                    nvm.locations()[0].outcome(),
+                    RuntimeLocationOutcome::Checked
+                );
+                assert_eq!(
+                    nvm.versions()[0].key().version(),
+                    RuntimeVersion::new(22, 0, 0)
+                );
+            }
         }
         assert_eq!(h.service.scan_session(&active.session_id).unwrap(), active);
         assert_eq!(replay.start(&h.service, &req).unwrap(), active);
@@ -309,6 +352,26 @@ fn scan_scoped_provider_cancelling_holds_all_starts_and_workspace_writes_until_e
         assert_eq!(done.state, ScanState::Cancelled);
         assert!(!done.worker_active);
         assert!(done.finished_at.is_some());
+        if route == Route::Runtimes {
+            for snapshot in [&cancelling, &done] {
+                assert_eq!(snapshot.coverage, Coverage::Partial);
+                assert_eq!(
+                    snapshot.metrics.observed_allocated_bytes,
+                    Some(DecimalQuantity(0))
+                );
+                let nvm = &snapshot.node_runtimes().unwrap().managers()[0];
+                let version = &nvm.versions()[0];
+                assert_eq!(version.coverage(), Coverage::CompleteWithinPolicy);
+                assert_eq!(
+                    version.metrics().unwrap().observed_allocated_bytes,
+                    Some(DecimalQuantity(0))
+                );
+                assert_eq!(
+                    nvm.metrics().unwrap().observed_allocated_bytes,
+                    Some(DecimalQuantity(0))
+                );
+            }
+        }
         assert_eq!(h.calls.load(Ordering::SeqCst), 1);
         assert!(h.service.set_workspace_enabled(id, false, 4).is_ok());
     }
