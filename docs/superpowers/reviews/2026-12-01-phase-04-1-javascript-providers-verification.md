@@ -10,12 +10,13 @@
 **FUNCTIONAL QA:** PASS at `eb0fc2e`.
 **NATIVE QA:** PASS for the opt-in authorization, smoke, UI, geometry
 and agent input checks described below.
-**HUMAN VISUAL QA:** AWAITING HUMAN REVIEW.
-Development acceptance awaits that decision. Phase 04.2 has yet to start.
+**HUMAN VISUAL QA:** PASS by explicit approval on 2026-12-01.
+**PHASE 04.1:** ACCEPTED FOR DEVELOPMENT.
+**RELEASE ACCEPTANCE:** Not granted. Phase 04.2 has yet to start.
 
 The [plan](../plans/2026-11-30-phase-04-1-javascript-providers.md) preserves
-the native ACL gate before connecting the real provider runner. All QA using
-native filesystem roots uses controlled temporary fixtures. The
+the native ACL gate before connecting the real provider runner. Automated
+native filesystem QA uses controlled temporary fixtures. The
 [P03-VOICEOVER deferral](2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
 remains in force through Phase 05.
 
@@ -413,3 +414,60 @@ recipes. No payload reads, content writes, cleanup, subprocess commands,
 networking, telemetry, extra capabilities, personal data or later-phase
 providers were added. The already locked libc version is the only new
 direct dev edge. The product creates no provider history or migration.
+
+## Human acceptance decision
+
+On **2026-12-01**, after running Quick and Deep against their own caches and
+sharing the aggregate results, the human explicitly approved Phase 04.1 with
+**“aprobado”**. Human visual QA passes and Phase 04.1 is accepted for
+development. Release acceptance remains ungranted.
+
+Functional and native QA retain their recorded results and scope. This
+documentation closeout ran no product test suites. The earlier evidence
+retains its original acceptance status at the time of each check.
+
+### Voluntary human scan observations
+
+These aggregates reflect the values shown by the app during the human's
+voluntary run on real caches. They are separate from the automated fixture
+benchmarks. The underlying filesystem was not independently verified, and
+elapsed time was not measured for either run.
+
+| Mode  | Traversal attempts | Measured files | Observed logical bytes | Observed allocated bytes | Outcome                            |
+| ----- | -----------------: | -------------: | ---------------------: | -----------------------: | ---------------------------------- |
+| Quick |             25,000 |          8,669 |          4,684,960,814 |            4,703,006,720 | Partial, entry limit reached       |
+| Deep  |            240,486 |        217,945 |          9,796,888,600 |           10,396,774,400 | Complete within the declared scope |
+
+Quick measured npm partially and did not measure pnpm v10 or v11.
+Deep reported the following allocation by provider:
+
+| Provider variant | Observed allocated bytes |
+| ---------------- | -----------------------: |
+| npm              |            5,927,231,488 |
+| pnpm v10         |            2,095,550,464 |
+| pnpm v11         |            2,373,992,448 |
+| **Total**        |       **10,396,774,400** |
+
+The three provider allocations add up to the displayed Deep allocation total.
+Deep reported both Yarn Classic and modern Yarn default locations absent.
+
+### P04-SCAN-SCALABILITY
+
+Quick used its full entry budget. Deep used about 96.2% of its 250,000-attempt
+budget. These are capacity observations within the declared limits. Evaluate
+explicit tool-group scope and bounded budgets in Phase 04.2. Any increase
+requires evidence and review.
+
+### P05-DASHBOARD-PRESENTATION
+
+In Phase 05, strengthen result hierarchy, per-tool breakdowns, iconography and
+expandable technical details. The Phase 04.1 closeout preserves the current
+Overview presentation.
+
+### Inherited follow-ups
+
+Resolve [P03-VOICEOVER](2026-10-16-phase-03-scanner-core-verification.md#p03-voiceover)
+before accepting Phase 05. Bound `retiredEpochs` before the Phase 09 monitor
+while preserving stale-response rejection. Reorganize the native fixtures
+as maintenance. See the
+[Phase 03 technical debt follow-ups](2026-10-16-phase-03-scanner-core-verification.md#technical-debt-follow-ups).

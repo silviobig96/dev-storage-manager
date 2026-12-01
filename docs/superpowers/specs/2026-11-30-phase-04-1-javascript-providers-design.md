@@ -1,6 +1,6 @@
 # Phase 04.1 — Provider Foundation & JavaScript Caches
 
-**Date:** 2026-11-30. **Status:** Reviewed and authorized for implementation on 2026-12-01.
+**Date:** 2026-11-30. **Status:** Accepted for development on 2026-12-01.
 **Base:** `4c336c0e93551db820320b159b9e3b7b21474d94` (merged Phase 03).
 **Branch:** `feat/phase-04-1-javascript-providers`.
 
@@ -299,3 +299,10 @@ and production registrations. Require functional and fresh native QA plus
 explicit human visual QA before accepting the new UI. Preserve the Phase 05
 VoiceOver obligation. The [verification record](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md)
 tracks tested source and current gates.
+
+On 2026-12-01, the human explicitly approved the interface after trying Quick
+and Deep with real caches. Functional and native QA pass within the scope
+documented in the verification record. Human visual QA passes by explicit
+approval. Acceptance covers development, with release acceptance ungranted.
+The [decision and voluntary observations](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#human-acceptance-decision)
+track follow-ups for Phase 04.2 and Phase 05.

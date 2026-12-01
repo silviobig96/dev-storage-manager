@@ -9,7 +9,7 @@
 **Tech Stack:** Existing Rust workspace, macOS descriptor APIs, Tauri 2, React/TypeScript, Vite, Vitest and the opt-in native target.
 
 **Spec:** [Phase 04.1 design](../specs/2026-11-30-phase-04-1-javascript-providers-design.md).
-**Status:** Implemented and technically verified. Human visual QA awaits review.
+**Status:** Accepted for development on 2026-12-01. Release acceptance remains ungranted.
 **Base:** `4c336c0e93551db820320b159b9e3b7b21474d94`.
 
 ## Global constraints
@@ -335,10 +335,11 @@ Update Task 8 and roadmap only from actual evidence. Extend the existing
 - [x] Record base, tested source/artifact, fixture parameters, latency and
       limit/cancel results in the [verification record](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md).
       Functional and native QA passed on controlled fixtures.
-- [ ] Obtain the human's visual approval of the altered running UI. Until
-      then record VISUAL QA: AWAITING HUMAN REVIEW and keep acceptance open.
+- [x] Record the [human's explicit visual approval on 2026-12-01](../reviews/2026-12-01-phase-04-1-javascript-providers-verification.md#human-acceptance-decision).
+      Voluntary real-cache observations are recorded separately from fixture QA.
 - [x] Commit verified evidence and preserve the normal checkout. The current
       task authorizes publication of its feature branch.
 
-**Checkpoint D:** Development acceptance can follow the three gates.
-Distribution and every later feature remain separately scoped.
+**Checkpoint D:** Accepted for development. Functional and native QA pass within
+the recorded scope, and human visual QA passes by explicit approval.
+Release acceptance remains ungranted. Phase 04.2 has yet to start.
