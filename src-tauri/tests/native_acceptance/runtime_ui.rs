@@ -217,11 +217,15 @@ pub(super) async fn layout_probe(main: &Webview) -> QaResult<Value> {
     Ok(probe)
 }
 
-async fn prepare_capture(main: &Webview, appearance: &str) -> QaResult<Value> {
+async fn prepare_capture(main: &Webview, appearance: &str, view_only: bool) -> QaResult<Value> {
     let theme = match appearance {
         "light" => tauri::Theme::Light,
         "dark" => tauri::Theme::Dark,
-        _ => return Err(QaFailure::Assertion("expected --capture light|dark".into())),
+        _ => {
+            return Err(QaFailure::Assertion(
+                "expected capture appearance light|dark".into(),
+            ))
+        }
     };
     main.window().set_theme(Some(theme)).map_err(transport)?;
     main.set_zoom(1.).map_err(transport)?;
@@ -238,6 +242,10 @@ async fn prepare_capture(main: &Webview, appearance: &str) -> QaResult<Value> {
         "capture appearance",
     )
     .await?;
+    if view_only {
+        group(main, NODE).await?;
+        return Ok(Value::Null);
+    }
     eval(main, r#"(() => {
         const select=document.querySelector('select[aria-label="Scan group"]');
         const events=window.__runtimeKeys=[];
@@ -287,6 +295,16 @@ async fn capture(main: &Webview, appearance: &str, group_keys: Value) -> QaResul
     })()"#,
     )
     .await?;
+    if group_keys.is_null() {
+        eprintln!("RUNTIME_CAPTURE_VIEW_READY pid={} appearance={appearance} nativePageZoom=1 holdSeconds=12", std::process::id());
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        main.window().set_theme(None).map_err(transport)?;
+        return Ok(
+            json!({"case":"runtime-ui-capture-view","appearance":appearance,"nativePageZoom":1,
+            "activation":"DOM selection and click in WKWebView","trustedKeyboard":"UNVERIFIED",
+            "quickLogicalBytes":"22","visualQa":"AWAITING HUMAN REVIEW"}),
+        );
+    }
     eprintln!("RUNTIME_CAPTURE_READY pid={} appearance={appearance} nativePageZoom=1 holdSeconds=60 Tab Shift+Tab F6=version F8=finish",
         std::process::id());
     let start = Instant::now();
@@ -362,13 +380,13 @@ pub(super) async fn run(fixture: &Fixture) -> QaResult<Value> {
         before.0["workspaces"] == json!([]) && session(fixture)?.is_null(),
         "fresh zero-workspace fixture",
     )?;
-    let appearance = std::env::args()
+    let capture_request = std::env::args()
         .collect::<Vec<_>>()
         .windows(2)
-        .find(|pair| pair[0] == "--capture")
-        .map(|pair| pair[1].clone());
-    let group_keys = if let Some(theme) = &appearance {
-        prepare_capture(&main, theme).await?
+        .find(|pair| matches!(pair[0].as_str(), "--capture" | "--capture-view"))
+        .map(|pair| (pair[1].clone(), pair[0] == "--capture-view"));
+    let group_keys = if let Some((theme, view_only)) = &capture_request {
+        prepare_capture(&main, theme, *view_only).await?
     } else {
         group(&main, NODE).await?;
         Value::Null
@@ -389,7 +407,7 @@ pub(super) async fn run(fixture: &Fixture) -> QaResult<Value> {
             && quick["metrics"]["observedLogicalBytes"] == "22",
         "complete Quick Node fixture",
     )?;
-    if let Some(theme) = appearance {
+    if let Some((theme, _)) = capture_request {
         return capture(&main, &theme, group_keys).await;
     }
     group(&main, CACHES).await?;
