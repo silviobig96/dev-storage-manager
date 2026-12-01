@@ -925,6 +925,9 @@ impl Serialize for ScanDiagnostic {
         value.serialize_field("severity", &self.severity)?;
         value.serialize_field("count", &self.count)?;
         let message = match (self.runtime, self.provider_root_id, self.code) {
+            (Some(_), _, ScanDiagnosticCode::ProviderEvidenceMissing) => {
+                "The required Node runtime layout evidence was absent."
+            }
             (Some(_), _, ScanDiagnosticCode::RootMissing) => {
                 "The runtime folder could not be found."
             }
@@ -1379,6 +1382,32 @@ mod tests {
                 "count": "1", "message": "The required cache layout evidence was absent."
             })
         );
+    }
+
+    #[test]
+    fn scan_runtime_evidence_message_uses_the_diagnostic_scope() {
+        let mut diagnostic = ScanDiagnostic {
+            runtime: Some(RuntimeDiagnosticScope::Layout(RuntimeLayout::NvmDefault)),
+            provider_root_id: None,
+            workspace_id: None,
+            code: ScanDiagnosticCode::ProviderEvidenceMissing,
+            severity: DiagnosticSeverity::Warning,
+            count: DecimalQuantity(1),
+        };
+        let runtime = serde_json::to_value(&diagnostic).unwrap();
+        assert_eq!(
+            runtime["message"],
+            "The required Node runtime layout evidence was absent."
+        );
+        assert_eq!(runtime["code"], "provider_evidence_missing");
+        diagnostic.runtime = None;
+        diagnostic.provider_root_id = Some(ProviderRootId::NpmCacache);
+        let cache = serde_json::to_value(&diagnostic).unwrap();
+        assert_eq!(
+            cache["message"],
+            "The required cache layout evidence was absent."
+        );
+        assert_eq!(cache["code"], runtime["code"]);
     }
 
     // Catches malformed/reused token representations and numeric token coercion.

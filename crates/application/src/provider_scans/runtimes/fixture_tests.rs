@@ -404,18 +404,60 @@ fn scan_runtime_fixture_identity_depth_and_descriptor_limits() {
                 depth > limits.max_child_depth()
             );
         }
+    }
+}
+
+#[test]
+fn scan_runtime_fixture_interrupted_anchor_distinguishes_attempted_and_untouched_roots() {
+    for (reason, state) in [
+        (StopReason::DescriptorLimit, ScanState::Partial),
+        (StopReason::Cancelled, ScanState::Cancelled),
+    ] {
         let mut adapter = Adapter::default();
         adapter.insert(
             RuntimeLayout::NvmDefault,
             22,
             Tree {
-                fail_anchor: Some(ScanIoError::Stopped(StopReason::DescriptorLimit)),
+                files: 1,
                 ..Default::default()
             },
         );
-        let (report, rows, _) = run(adapter, mode);
-        assert_eq!(report.stop_reason, Some(StopReason::DescriptorLimit));
-        assert!(rows.managers()[0].versions()[0].metrics().is_none());
+        adapter.insert(
+            RuntimeLayout::FnmLegacyHome,
+            22,
+            Tree {
+                fail_anchor: Some(ScanIoError::Stopped(reason)),
+                ..Default::default()
+            },
+        );
+        adapter.insert(RuntimeLayout::VoltaDefault, 22, Tree::default());
+        let (report, rows, counts) = run(adapter, ScanMode::Quick);
+        assert_eq!(counts.anchors.load(SeqCst), 2);
+        assert_eq!(report.stop_reason, Some(reason));
+        assert_eq!(report.state, state);
+        let [nvm, fnm, volta] = rows.managers();
+        assert_eq!(nvm.versions()[0].outcome(), RuntimeVersionOutcome::Measured);
+        assert_eq!(
+            nvm.versions()[0]
+                .metrics()
+                .unwrap()
+                .observed_logical_bytes
+                .0,
+            7
+        );
+        assert_eq!(
+            fnm.versions()[0].outcome(),
+            RuntimeVersionOutcome::Unavailable
+        );
+        assert_eq!(
+            volta.versions()[0].outcome(),
+            RuntimeVersionOutcome::NotAttempted
+        );
+        for manager in [fnm, volta] {
+            assert_eq!(manager.versions()[0].coverage(), Coverage::Unavailable);
+            assert!(manager.versions()[0].metrics().is_none());
+            assert!(manager.metrics().is_none());
+        }
     }
 }
 

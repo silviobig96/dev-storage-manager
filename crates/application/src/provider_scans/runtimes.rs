@@ -58,10 +58,14 @@ pub fn project_runtime_progress(
                     covered_by,
                 }
             }
-            None if root.state == WorkspaceScanState::Unavailable => {
-                RuntimeObservation::Unavailable
+            None if matches!(
+                root.state,
+                WorkspaceScanState::Pending | WorkspaceScanState::Validating
+            ) =>
+            {
+                RuntimeObservation::NotAttempted
             }
-            None => RuntimeObservation::NotAttempted,
+            None => RuntimeObservation::Unavailable,
         };
         if !result.apply_measurement(key, &observation) {
             return Err(RuntimeProjectionError::InvalidScope);
