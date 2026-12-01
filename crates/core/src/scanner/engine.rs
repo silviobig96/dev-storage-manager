@@ -89,6 +89,80 @@ pub struct ScanReport {
     pub stop_reason: Option<StopReason>,
     pub failure: Option<ScanFailure>,
 }
+/// Rust-only engine publication. Transport adapters project the requested scope.
+#[derive(Debug, Clone)]
+pub struct RootScanResult {
+    pub key: ScanRootKey,
+    pub state: WorkspaceScanState,
+    pub metrics: Option<ScanMetrics>,
+    pub coverage: Coverage,
+    pub covered_by: Vec<ScanRootKey>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RootScanProgress {
+    pub roots: Vec<RootScanResult>,
+    pub metrics: ScanMetrics,
+    pub coverage: Coverage,
+    pub diagnostics: Vec<RootDiagnostic>,
+    pub entry_attempts: DecimalQuantity,
+}
+
+impl RootScanProgress {
+    fn into_workspace(
+        self,
+        metadata: &std::collections::BTreeMap<WorkspaceId, WorkspaceRecord>,
+    ) -> ScanProgress {
+        let workspaces = self
+            .roots
+            .into_iter()
+            .map(|row| {
+                let workspace_id = workspace_key(row.key);
+                let record = &metadata[&workspace_id];
+                WorkspaceScanResult {
+                    workspace_id,
+                    display_name: record.display_name.clone(),
+                    selected_path: record.selected_path.clone(),
+                    state: row.state,
+                    metrics: row.metrics,
+                    coverage: row.coverage,
+                    covered_by_workspace_ids: row
+                        .covered_by
+                        .into_iter()
+                        .map(workspace_key)
+                        .collect(),
+                }
+            })
+            .collect();
+        ScanProgress {
+            workspaces,
+            metrics: self.metrics,
+            coverage: self.coverage,
+            diagnostics: self
+                .diagnostics
+                .into_iter()
+                .map(RootDiagnostic::into_workspace)
+                .collect(),
+            entry_attempts: self.entry_attempts,
+        }
+    }
+}
+
+fn workspace_key(key: ScanRootKey) -> WorkspaceId {
+    match key {
+        ScanRootKey::Workspace(id) => id,
+        ScanRootKey::Provider(_) => unreachable!("workspace-only projection"),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RootScanReport {
+    pub progress: RootScanProgress,
+    pub state: ScanState,
+    pub stop_reason: Option<StopReason>,
+    pub failure: Option<ScanFailure>,
+}
+
 pub fn scan(
     roots: Vec<StoredWorkspace>,
     mode: ScanMode,
@@ -100,30 +174,94 @@ pub fn scan(
 }
 // Private entry point. Only module tests can construct smaller limits.
 pub(super) fn scan_with_limits(
-    mut roots: Vec<StoredWorkspace>,
+    roots: Vec<StoredWorkspace>,
     limits: ScanLimits,
     fs: &dyn ScanFilesystem,
     control: &ScanControl,
     publish: &mut dyn FnMut(ScanProgress),
 ) -> ScanReport {
-    roots.sort_by_key(|root| root.id.get());
+    let mut metadata = std::collections::BTreeMap::new();
+    let report = if roots.len() > limits.max_requested_roots() {
+        failed_report(
+            ScanFailure {
+                code: ScanErrorCode::ScopeTooLarge,
+            },
+            0,
+        )
+    } else {
+        let roots = roots
+            .into_iter()
+            .map(|root| {
+                metadata.insert(root.id, WorkspaceRecord::from(&root));
+                ScanRoot::Workspace(root)
+            })
+            .collect();
+        scan_roots_with_limits(roots, limits, fs, control, 0, &mut |progress| {
+            publish(progress.into_workspace(&metadata))
+        })
+    };
+    ScanReport {
+        progress: report.progress.into_workspace(&metadata),
+        state: report.state,
+        stop_reason: report.stop_reason,
+        failure: report.failure,
+    }
+}
+
+/// Native runner entry. Discovery and traversal share the caller's original clock.
+pub fn scan_roots(
+    roots: Vec<ScanRoot>,
+    mode: ScanMode,
+    fs: &dyn ScanFilesystem,
+    control: &ScanControl,
+    discovery_attempts: u64,
+    publish: &mut dyn FnMut(RootScanProgress),
+) -> RootScanReport {
+    scan_roots_with_limits(
+        roots,
+        ScanLimits::for_mode(mode),
+        fs,
+        control,
+        discovery_attempts,
+        publish,
+    )
+}
+
+pub(super) fn scan_roots_with_limits(
+    mut roots: Vec<ScanRoot>,
+    limits: ScanLimits,
+    fs: &dyn ScanFilesystem,
+    control: &ScanControl,
+    discovery_attempts: u64,
+    publish: &mut dyn FnMut(RootScanProgress),
+) -> RootScanReport {
+    if roots.len() > limits.max_requested_roots() {
+        return failed_report(
+            ScanFailure {
+                code: ScanErrorCode::ScopeTooLarge,
+            },
+            discovery_attempts,
+        );
+    }
+    roots.sort_by_key(ScanRoot::key);
     let invalid = if roots.is_empty() {
         Some(ScanErrorCode::ScopeEmpty)
-    } else if roots.len() > limits.max_requested_roots() {
-        Some(ScanErrorCode::ScopeTooLarge)
-    } else if roots.windows(2).any(|pair| pair[0].id == pair[1].id) {
+    } else if roots.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
         Some(ScanErrorCode::InvalidRequest)
-    } else if roots.iter().any(|root| !root.enabled) {
+    } else if roots
+        .iter()
+        .any(|root| matches!(root, ScanRoot::Workspace(w) if !w.enabled))
+    {
         Some(ScanErrorCode::WorkspaceDisabled)
     } else {
         None
     };
     if let Some(code) = invalid {
-        return failed_report(ScanFailure { code });
+        return failed_report(ScanFailure { code }, discovery_attempts);
     }
-    let mut engine = match Engine::new(roots, limits) {
+    let mut engine = match Engine::new(roots, limits, discovery_attempts) {
         Ok(engine) => engine,
-        Err(failure) => return failed_report(failure),
+        Err(failure) => return failed_report(failure, discovery_attempts),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| engine.run(fs, control, publish)));
     let failure = match outcome {
@@ -139,7 +277,7 @@ pub(super) fn scan_with_limits(
     // run() has dropped all cursors, also on unwind. Pending identities remain
     // partial after panic, without a follow-up filesystem call.
     if engine.stop_reason.is_some() || failure.is_some() {
-        for (index, root) in engine.roots.iter().enumerate() {
+        for index in 0..engine.roots.len() {
             if matches!(
                 engine.states[index],
                 WorkspaceScanState::Pending
@@ -147,7 +285,7 @@ pub(super) fn scan_with_limits(
                     | WorkspaceScanState::Running
             ) || (index == engine.current_root && engine.measured[index])
             {
-                let _ = engine.accounting.mark_incomplete(root.id, 0);
+                let _ = engine.accounting.mark_incomplete(RootSlot::new(index), 0);
                 engine.states[index] = if engine.stop_reason == Some(StopReason::Cancelled) {
                     WorkspaceScanState::Cancelled
                 } else {
@@ -161,7 +299,7 @@ pub(super) fn scan_with_limits(
         ScanState::Error
     } else if engine.stop_reason == Some(StopReason::Cancelled) {
         ScanState::Cancelled
-    } else if engine.stop_reason.is_some() {
+    } else if engine.stop_reason.is_some() || engine.revalidation_cutoff {
         ScanState::Partial
     } else if !engine.measured.iter().any(|value| *value) {
         ScanState::Error
@@ -170,14 +308,14 @@ pub(super) fn scan_with_limits(
     } else {
         ScanState::Partial
     };
-    ScanReport {
+    RootScanReport {
         progress,
         state,
         stop_reason: engine.stop_reason,
         failure,
     }
 }
-fn failed_report(failure: ScanFailure) -> ScanReport {
+fn failed_report(failure: ScanFailure, attempts: u64) -> RootScanReport {
     let metrics = ScanMetrics {
         observed_logical_bytes: DecimalQuantity(0),
         observed_allocated_bytes: None,
@@ -192,13 +330,13 @@ fn failed_report(failure: ScanFailure) -> ScanReport {
         logical_coverage: Coverage::Unavailable,
         allocated_coverage: Coverage::Unavailable,
     };
-    ScanReport {
-        progress: ScanProgress {
-            workspaces: Vec::new(),
+    RootScanReport {
+        progress: RootScanProgress {
+            roots: Vec::new(),
             metrics,
             coverage: Coverage::Unavailable,
             diagnostics: Vec::new(),
-            entry_attempts: DecimalQuantity(0),
+            entry_attempts: DecimalQuantity(attempts),
         },
         state: ScanState::Error,
         stop_reason: None,
@@ -214,7 +352,7 @@ struct Frame {
     allocation_incomplete: bool,
 }
 struct Engine {
-    roots: Vec<StoredWorkspace>,
+    roots: Vec<ScanRoot>,
     states: Vec<WorkspaceScanState>,
     measured: Vec<bool>,
     accounting: ScanAccounting,
@@ -222,11 +360,12 @@ struct Engine {
     limits: ScanLimits,
     attempts: u64,
     stop_reason: Option<StopReason>,
+    revalidation_cutoff: bool,
     last_publish: Duration,
     current_root: usize,
 }
 impl Engine {
-    fn new(roots: Vec<StoredWorkspace>, limits: ScanLimits) -> Result<Self, ScanFailure> {
+    fn new(roots: Vec<ScanRoot>, limits: ScanLimits, attempts: u64) -> Result<Self, ScanFailure> {
         Ok(Self {
             states: vec![WorkspaceScanState::Pending; roots.len()],
             measured: vec![false; roots.len()],
@@ -234,13 +373,14 @@ impl Engine {
             accounting: ScanAccounting::new(limits)?,
             diagnostics: ScanDiagnostics::new(limits)?,
             limits,
-            attempts: 0,
+            attempts,
             stop_reason: None,
+            revalidation_cutoff: false,
             last_publish: Duration::ZERO,
             current_root: 0,
         })
     }
-    fn progress(&self) -> ScanProgress {
+    fn progress(&self) -> RootScanProgress {
         let aggregate = self.accounting.snapshot();
         let mut metrics = aggregate.metrics;
         let coverage = if !self.measured.iter().any(|value| *value) {
@@ -266,31 +406,33 @@ impl Engine {
         } else {
             aggregate.coverage
         };
-        let workspaces = self
+        let roots = self
             .roots
             .iter()
             .enumerate()
             .map(|(index, root)| {
-                let metadata = WorkspaceRecord::from(root);
                 let observed = self.measured[index]
-                    .then(|| self.accounting.workspace_snapshot(root.id))
+                    .then(|| self.accounting.root_snapshot(RootSlot::new(index)))
                     .flatten();
-                WorkspaceScanResult {
-                    workspace_id: root.id,
-                    display_name: metadata.display_name,
-                    selected_path: metadata.selected_path,
+                RootScanResult {
+                    key: root.key(),
                     state: self.states[index],
                     metrics: observed.as_ref().map(|value| value.metrics.clone()),
                     coverage: observed
                         .as_ref()
                         .map_or(Coverage::Unavailable, |value| value.coverage),
-                    covered_by_workspace_ids: observed
-                        .map_or_else(Vec::new, |value| value.covered_by_workspace_ids),
+                    covered_by: observed.map_or_else(Vec::new, |value| {
+                        value
+                            .covered_by
+                            .into_iter()
+                            .map(|slot| self.roots[slot.index()].key())
+                            .collect()
+                    }),
                 }
             })
             .collect();
-        ScanProgress {
-            workspaces,
+        RootScanProgress {
+            roots,
             metrics,
             coverage,
             diagnostics: self.diagnostics.snapshot(),
@@ -300,7 +442,7 @@ impl Engine {
     fn publish(
         &mut self,
         control: &ScanControl,
-        publish: &mut dyn FnMut(ScanProgress),
+        publish: &mut dyn FnMut(RootScanProgress),
         force: bool,
     ) {
         let now = control.clock.now();
@@ -315,17 +457,16 @@ impl Engine {
     fn stop(&mut self, reason: StopReason, control: &ScanControl) {
         self.stop_reason = Some(self.diagnostics.record_stop(control.request_stop(reason)));
     }
-    fn diagnostic(
-        &mut self,
-        owner: WorkspaceId,
-        code: ScanDiagnosticCode,
-    ) -> Result<(), StopReason> {
-        self.diagnostics
-            .record(Some(owner), code, DiagnosticSeverity::Warning)
+    fn diagnostic(&mut self, owner: RootSlot, code: ScanDiagnosticCode) -> Result<(), StopReason> {
+        self.diagnostics.record(
+            Some(self.roots[owner.index()].key()),
+            code,
+            DiagnosticSeverity::Warning,
+        )
     }
     fn omission(
         &mut self,
-        owner: WorkspaceId,
+        owner: RootSlot,
         stack: &mut [Frame],
         count: u64,
     ) -> Result<(), StopReason> {
@@ -338,13 +479,14 @@ impl Engine {
         &mut self,
         fs: &dyn ScanFilesystem,
         control: &ScanControl,
-        publish: &mut dyn FnMut(ScanProgress),
+        publish: &mut dyn FnMut(RootScanProgress),
     ) -> Result<(), StopReason> {
+        let mut revalidation = DiscoveryBudget::default();
         for index in 0..self.roots.len() {
             self.current_root = index;
             control.checkpoint()?;
-            let owner = self.roots[index].id;
-            self.accounting.register_workspace(owner)?;
+            let owner = RootSlot::new(index);
+            self.accounting.register_root(owner);
             self.states[index] = WorkspaceScanState::Validating;
             self.publish(control, publish, true);
             // Native acquisition needs at most 3 simultaneous descriptors: selected,
@@ -353,7 +495,9 @@ impl Engine {
                 return Err(StopReason::DescriptorLimit);
             }
             control.checkpoint()?;
-            let result = fs.anchor_root(&self.roots[index], control);
+            let root = &self.roots[index];
+            let budget = matches!(root, ScanRoot::Provider(_)).then_some(&mut revalidation);
+            let result = fs.anchor_root(root, budget, control);
             control.checkpoint()?;
             let cursor = match result {
                 Ok(cursor) => cursor,
@@ -363,6 +507,10 @@ impl Engine {
                     self.accounting.mark_incomplete(owner, 0)?;
                     self.diagnostic(owner, code)?;
                     self.publish(control, publish, true);
+                    if code == ScanDiagnosticCode::ProviderProbeLimit {
+                        self.revalidation_cutoff = true;
+                        break;
+                    }
                     continue;
                 }
             };
@@ -393,7 +541,7 @@ impl Engine {
             }
             let coverage = self
                 .accounting
-                .workspace_snapshot(owner)
+                .root_snapshot(owner)
                 .expect("registered root")
                 .coverage;
             self.states[index] = if coverage == Coverage::CompleteWithinPolicy {
@@ -407,10 +555,10 @@ impl Engine {
     }
     fn walk(
         &mut self,
-        owner: WorkspaceId,
+        owner: RootSlot,
         cursor: Box<dyn ScanDirectory>,
         control: &ScanControl,
-        publish: &mut dyn FnMut(ScanProgress),
+        publish: &mut dyn FnMut(RootScanProgress),
     ) -> Result<(), StopReason> {
         let mut stack = Vec::with_capacity(self.limits.max_child_depth() + 1);
         stack.push(Frame {
@@ -437,10 +585,10 @@ impl Engine {
     }
     fn walk_stack(
         &mut self,
-        owner: WorkspaceId,
+        owner: RootSlot,
         stack: &mut Vec<Frame>,
         control: &ScanControl,
-        publish: &mut dyn FnMut(ScanProgress),
+        publish: &mut dyn FnMut(RootScanProgress),
     ) -> Result<(), StopReason> {
         'walk: while !stack.is_empty() {
             control.checkpoint()?;
@@ -502,8 +650,24 @@ impl Engine {
                 Ok(Some(entry)) => entry,
             };
             control.checkpoint()?;
-            let decision = ScanReadPolicy::evaluate(&entry.facts);
-            let observation = match self.accounting.observe(owner, &entry) {
+            let decision = match (&self.roots[owner.index()], top) {
+                (ScanRoot::Provider(proof), 0) => {
+                    let Some(decision) =
+                        provider_entry_decision(proof.id(), &entry.name, &entry.facts)
+                    else {
+                        self.accounting.record_exclusion(owner)?;
+                        self.diagnostic(owner, ScanDiagnosticCode::ProviderEntryExcluded)?;
+                        self.publish(control, publish, false);
+                        continue;
+                    };
+                    decision
+                }
+                _ => ScanReadPolicy::evaluate(&entry.facts),
+            };
+            let observation = match self
+                .accounting
+                .observe_with_decision(owner, &entry, decision)
+            {
                 Ok(observation) => observation,
                 Err(reason) => {
                     self.omission(owner, stack, 1)?;

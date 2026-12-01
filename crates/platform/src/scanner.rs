@@ -8,7 +8,8 @@ pub(crate) struct UnsupportedFilesystem;
 impl ScanFilesystem for UnsupportedFilesystem {
     fn anchor_root(
         &self,
-        _: &dev_storage_core::workspaces::StoredWorkspace,
+        _: &dev_storage_core::scanner::ScanRoot,
+        _: Option<&mut dev_storage_core::scanner::DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
         control.checkpoint().map_err(ScanIoError::Stopped)?;

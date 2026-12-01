@@ -1,7 +1,9 @@
 use super::MeasurementProtection;
-use crate::workspaces::WorkspaceId;
+use crate::providers::{ProviderMarker, ProviderRootId};
+use crate::workspaces::{StoredWorkspace, WorkspaceId};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::ffi::{OsStr, OsString};
 
 /// Fixed native identity, never a path or transport token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,6 +12,178 @@ pub struct ObjectIdentity {
     pub file_id: u64,
     pub birth_seconds: i64,
     pub birth_nanoseconds: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScanRootKey {
+    Workspace(WorkspaceId),
+    Provider(ProviderRootId),
+}
+
+#[derive(Debug, Clone)]
+pub enum ScanRoot {
+    Workspace(StoredWorkspace),
+    Provider(ProviderRootProof),
+}
+
+impl ScanRoot {
+    pub fn key(&self) -> ScanRootKey {
+        match self {
+            Self::Workspace(root) => ScanRootKey::Workspace(root.id),
+            Self::Provider(proof) => ScanRootKey::Provider(proof.id),
+        }
+    }
+}
+
+/// Native-only metadata. The recipe fixes both the path depth and witness shape.
+#[derive(Debug, Clone)]
+pub struct ProviderRootProof {
+    id: ProviderRootId,
+    pub home: ObjectIdentity,
+    components: Box<[ObjectIdentity]>,
+    witness: Box<[(OsString, ObjectIdentity)]>,
+}
+
+impl ProviderRootProof {
+    pub fn new(
+        id: ProviderRootId,
+        home: ObjectIdentity,
+        components: Vec<ObjectIdentity>,
+        witness: Vec<(OsString, ObjectIdentity)>,
+    ) -> Option<Self> {
+        let spec = id.specification();
+        if components.len() != spec.components.len()
+            || witness.iter().any(|(name, _)| {
+                let bytes = name.as_encoded_bytes();
+                bytes.is_empty() || bytes.len() > 255 || bytes.contains(&b'/') || bytes.contains(&0)
+            })
+        {
+            return None;
+        }
+        match (spec.marker, witness.as_slice()) {
+            (
+                ProviderMarker::SiblingDirectory(name)
+                | ProviderMarker::SiblingMaterializedFile(name),
+                [(actual, _)],
+            ) if actual == name => {}
+            (ProviderMarker::YarnClassicPackage, [(package, _), (modules, _)])
+                if yarn_classic_name(package) && modules == "node_modules" => {}
+            (ProviderMarker::YarnModernArchive, [(archive, _)]) if yarn_modern_name(archive) => {}
+            _ => return None,
+        }
+        Some(Self {
+            id,
+            home,
+            components: components.into(),
+            witness: witness.into(),
+        })
+    }
+    pub fn id(&self) -> ProviderRootId {
+        self.id
+    }
+    pub fn components(&self) -> &[ObjectIdentity] {
+        &self.components
+    }
+    pub fn root_identity(&self) -> ObjectIdentity {
+        *self.components.last().expect("nonempty catalog recipe")
+    }
+    pub fn witness(&self) -> &[(OsString, ObjectIdentity)] {
+        &self.witness
+    }
+}
+
+fn yarn_classic_name(name: &OsStr) -> bool {
+    name.as_encoded_bytes()
+        .strip_prefix(b"npm-")
+        .is_some_and(|suffix| !suffix.is_empty())
+}
+
+fn yarn_modern_name(name: &OsStr) -> bool {
+    let Some(stem) = name.as_encoded_bytes().strip_suffix(b".zip") else {
+        return false;
+    };
+    let Some(dash) = stem.iter().rposition(|byte| *byte == b'-') else {
+        return false;
+    };
+    if dash == 0 {
+        return false;
+    }
+    let suffix = &stem[dash + 1..];
+    if suffix.len() == 10 && suffix.iter().all(u8::is_ascii_hexdigit) {
+        return true;
+    }
+    let digits = |value: &[u8]| !value.is_empty() && value.iter().all(u8::is_ascii_digit);
+    match suffix.iter().position(|byte| *byte == b'c') {
+        Some(c) => digits(&suffix[..c]) && digits(&suffix[c + 1..]),
+        None => digits(suffix),
+    }
+}
+
+/// First-level admission is shared by sampled discovery and traversal.
+pub fn provider_entry_decision(
+    id: ProviderRootId,
+    name: &OsStr,
+    facts: &super::ReadFacts,
+) -> Option<super::ReadDecision> {
+    use super::{CloudFact, EntryKind, ReadDecision, ReadSkipReason, ScanReadPolicy};
+    match id {
+        ProviderRootId::YarnClassicV6
+            if !yarn_classic_name(name) || facts.kind != EntryKind::Directory =>
+        {
+            return None
+        }
+        ProviderRootId::YarnModernGlobal
+            if !yarn_modern_name(name) || facts.kind != EntryKind::RegularFile =>
+        {
+            return None
+        }
+        _ => {}
+    }
+    let decision = ScanReadPolicy::evaluate(facts);
+    if id == ProviderRootId::YarnModernGlobal
+        && decision == ReadDecision::MeasureMetadata
+        && facts.cloud == CloudFact::Dataless
+    {
+        Some(ReadDecision::Skip(ReadSkipReason::CloudNotMaterialized))
+    } else {
+        Some(decision)
+    }
+}
+
+/// Each phase gets its own 192-call allowance; every root in that phase shares it.
+#[derive(Debug, Default)]
+pub struct DiscoveryBudget {
+    native_calls: u16,
+    cursor_attempts: [u8; 5],
+}
+impl DiscoveryBudget {
+    pub fn charge_native_call(&mut self) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls == 192 {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        self.native_calls += 1;
+        Ok(())
+    }
+    pub fn charge_cursor_attempt(
+        &mut self,
+        root: ProviderRootId,
+    ) -> Result<(), ScanDiagnosticCode> {
+        let used = &mut self.cursor_attempts[root as usize];
+        if *used == 32 {
+            return Err(ScanDiagnosticCode::ProviderSampleLimit);
+        }
+        *used += 1;
+        Ok(())
+    }
+    pub fn cursor_attempts(&self) -> u64 {
+        self.cursor_attempts
+            .iter()
+            .map(|&count| u64::from(count))
+            .sum()
+    }
+    pub fn native_calls(&self) -> u16 {
+        self.native_calls
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +211,8 @@ pub trait ScanIoControl: Send + Sync {
 pub trait ScanFilesystem: Send + Sync {
     fn anchor_root(
         &self,
-        root: &crate::workspaces::StoredWorkspace,
+        root: &ScanRoot,
+        revalidation: Option<&mut DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError>;
 }
@@ -253,6 +428,9 @@ pub enum DiagnosticSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanDiagnosticCode {
+    ProviderEntryExcluded,
+    ProviderProbeLimit,
+    ProviderSampleLimit,
     RootMissing,
     RootDenied,
     RootChanged,
@@ -283,6 +461,9 @@ pub enum ScanDiagnosticCode {
 impl ScanDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
+            Self::ProviderEntryExcluded => "An entry is outside this cache layout.",
+            Self::ProviderProbeLimit => "The provider metadata call limit was reached.",
+            Self::ProviderSampleLimit => "The provider marker sample limit was reached.",
             Self::RootMissing => "The workspace folder could not be found.",
             Self::RootDenied => "Access to the workspace folder was denied.",
             Self::RootChanged => "The workspace folder changed since it was selected.",

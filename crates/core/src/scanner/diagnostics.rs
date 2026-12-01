@@ -1,9 +1,33 @@
 use super::*;
+#[cfg(test)]
 use crate::workspaces::WorkspaceId;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootDiagnostic {
+    pub root: Option<ScanRootKey>,
+    pub code: ScanDiagnosticCode,
+    pub severity: DiagnosticSeverity,
+    pub count: DecimalQuantity,
+}
+
+impl RootDiagnostic {
+    pub(super) fn into_workspace(self) -> ScanDiagnostic {
+        let workspace_id = self.root.map(|key| match key {
+            ScanRootKey::Workspace(id) => id,
+            ScanRootKey::Provider(_) => unreachable!("workspace-only projection"),
+        });
+        ScanDiagnostic {
+            workspace_id,
+            code: self.code,
+            severity: self.severity,
+            count: self.count,
+        }
+    }
+}
 
 /// Closed-code groups only. One of the 128 slots is reserved for session stop.
 pub struct ScanDiagnostics {
-    groups: Vec<ScanDiagnostic>,
+    groups: Vec<RootDiagnostic>,
     ordinary_limit: usize,
     stop: Option<StopReason>,
 }
@@ -24,13 +48,15 @@ impl ScanDiagnostics {
 
     pub fn record(
         &mut self,
-        workspace_id: Option<WorkspaceId>,
+        root: Option<ScanRootKey>,
         code: ScanDiagnosticCode,
         severity: DiagnosticSeverity,
     ) -> Result<(), StopReason> {
-        if let Some(group) = self.groups.iter_mut().find(|group| {
-            group.workspace_id == workspace_id && group.code == code && group.severity == severity
-        }) {
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.root == root && group.code == code && group.severity == severity)
+        {
             let Some(count) = group.count.0.checked_add(1) else {
                 self.record_stop(StopReason::QuantityOverflow);
                 return Err(StopReason::QuantityOverflow);
@@ -45,8 +71,8 @@ impl ScanDiagnostics {
             self.record_stop(StopReason::DiagnosticLimit);
             return Err(StopReason::DiagnosticLimit);
         }
-        self.groups.push(ScanDiagnostic {
-            workspace_id,
+        self.groups.push(RootDiagnostic {
+            root,
             code,
             severity,
             count: DecimalQuantity(1),
@@ -63,7 +89,7 @@ impl ScanDiagnostics {
         loop {
             let code = reason.into();
             if let Some(group) = self.groups.iter_mut().find(|group| {
-                group.workspace_id.is_none()
+                group.root.is_none()
                     && group.code == code
                     && group.severity == DiagnosticSeverity::Warning
             }) {
@@ -74,8 +100,8 @@ impl ScanDiagnostics {
                     continue;
                 }
             } else {
-                self.groups.push(ScanDiagnostic {
-                    workspace_id: None,
+                self.groups.push(RootDiagnostic {
+                    root: None,
                     code,
                     severity: DiagnosticSeverity::Warning,
                     count: DecimalQuantity(1),
@@ -86,7 +112,7 @@ impl ScanDiagnostics {
         }
     }
 
-    pub fn snapshot(&self) -> Vec<ScanDiagnostic> {
+    pub fn snapshot(&self) -> Vec<RootDiagnostic> {
         self.groups.clone()
     }
 }
@@ -133,7 +159,7 @@ mod tests {
         for id in 1..=127 {
             diagnostics
                 .record(
-                    Some(WorkspaceId::try_from(id).unwrap()),
+                    Some(ScanRootKey::Workspace(WorkspaceId::try_from(id).unwrap())),
                     ScanDiagnosticCode::EntryDenied,
                     DiagnosticSeverity::Warning,
                 )
@@ -141,7 +167,7 @@ mod tests {
         }
         diagnostics
             .record(
-                Some(WorkspaceId::try_from(1).unwrap()),
+                Some(ScanRootKey::Workspace(WorkspaceId::try_from(1).unwrap())),
                 ScanDiagnosticCode::EntryDenied,
                 DiagnosticSeverity::Warning,
             )
@@ -158,7 +184,13 @@ mod tests {
         let snapshot = diagnostics.snapshot();
         assert_eq!(snapshot.len(), 128);
         assert_eq!(snapshot[127].code, ScanDiagnosticCode::DiagnosticLimit);
-        let json = serde_json::to_value(&snapshot).unwrap();
+        let json = serde_json::to_value(
+            snapshot
+                .into_iter()
+                .map(RootDiagnostic::into_workspace)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         assert_eq!(json[0]["count"], "2");
         assert_eq!(json[127]["count"], "1");
         for group in json.as_array().unwrap() {

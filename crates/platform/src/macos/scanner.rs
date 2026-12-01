@@ -288,9 +288,14 @@ impl Default for NativeFilesystem {
 impl<H: AccountHome> ScanFilesystem for NativeFilesystem<H> {
     fn anchor_root(
         &self,
-        root: &StoredWorkspace,
+        root: &ScanRoot,
+        _: Option<&mut DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> ScanResult<Box<dyn ScanDirectory>> {
+        let ScanRoot::Workspace(root) = root else {
+            control.checkpoint().map_err(ScanIoError::Stopped)?;
+            return Err(unsupported());
+        };
         self.anchor(root, control).map_err(|error| match error {
             ScanIoError::Diagnostic(ScanDiagnosticCode::EntryMissing) => {
                 diagnostic(ScanDiagnosticCode::RootMissing)
@@ -923,15 +928,17 @@ mod tests {
         let selection = temp.path().join("selected");
         symlink(&root, &selection).unwrap();
         let stored = saved(&selection);
-        assert!(filesystem().anchor_root(&stored, &Running).is_ok());
+        assert!(filesystem()
+            .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+            .is_ok());
         fs::rename(&root, temp.path().join("moved")).unwrap();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootMissing))
         ));
         fs::create_dir(&root).unwrap();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
     }
@@ -946,7 +953,7 @@ mod tests {
         fs::write(&root, b"replacement").unwrap();
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         assert!(!take_events()
@@ -968,7 +975,7 @@ mod tests {
         symlink(&other, &alias).unwrap();
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &Running),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         let events = take_events();
@@ -999,7 +1006,9 @@ mod tests {
         let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
         // SAFETY: controlled temporary fixture and a valid C string.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let mut cursor = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         take_events();
         let mut names = Vec::new();
         let mut links = 0;
@@ -1088,7 +1097,9 @@ mod tests {
         let root = temp.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("child")).unwrap();
-        let mut cursor = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         let entry = cursor.next_entry(&Running).unwrap().unwrap();
         fs::rename(root.join("child"), temp.path().join("moved")).unwrap();
         symlink(temp.path().join("moved"), root.join("child")).unwrap();
@@ -1102,7 +1113,9 @@ mod tests {
         let root2 = temp.path().join("root2");
         fs::create_dir(&root2).unwrap();
         fs::create_dir(root2.join("child")).unwrap();
-        let mut parent = filesystem().anchor_root(&saved(&root2), &Running).unwrap();
+        let mut parent = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root2)), None, &Running)
+            .unwrap();
         let entry = parent.next_entry(&Running).unwrap().unwrap();
         let child = parent.open_child(&entry, &Running).unwrap();
         fs::rename(root2.join("child"), temp.path().join("moved2")).unwrap();
@@ -1129,7 +1142,7 @@ mod tests {
             .set_len(16 * 1024 * 1024)
             .unwrap();
         let mut cursor = filesystem()
-            .anchor_root(&saved(temp.path()), &Running)
+            .anchor_root(&ScanRoot::Workspace(saved(temp.path())), None, &Running)
             .unwrap();
         let entry = cursor.next_entry(&Running).unwrap().unwrap();
         assert_eq!(entry.logical_bytes, Some(16 * 1024 * 1024));
@@ -1334,7 +1347,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let stored = saved(temp.path());
         take_events();
-        let cursor = filesystem().anchor_root(&stored, &Running).unwrap();
+        let cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+            .unwrap();
         let expected = cursor.identity();
         drop(cursor);
         let calls = take_events()
@@ -1349,7 +1364,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    filesystem().anchor_root(&stored, &control),
+                    filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &control),
                     Err(ScanIoError::Stopped(StopReason::Cancelled))
                 ),
                 "checkpoint {at}"
@@ -1385,14 +1400,16 @@ mod tests {
         )
         .unwrap();
         let root = saved(&temp.path().join("alias"));
-        let cursor = filesystem().anchor_root(&root, &Running).unwrap();
+        let cursor = filesystem()
+            .anchor_root(&ScanRoot::Workspace(root.clone()), None, &Running)
+            .unwrap();
         let fs = NativeFilesystem {
             home: HomeIdentity(cursor.identity()),
         };
         drop(cursor);
         take_events();
         assert!(matches!(
-            fs.anchor_root(&root, &Running),
+            fs.anchor_root(&ScanRoot::Workspace(root.clone()), None, &Running),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootTooBroad))
         ));
         assert!(!take_events()
@@ -1423,7 +1440,7 @@ mod tests {
             SCOPE_PATCH.with(|slot| *slot.borrow_mut() = Some(patch));
             take_events();
             assert!(
-                matches!(filesystem().anchor_root(&stored, &Running), Err(ScanIoError::Diagnostic(actual)) if actual == code)
+                matches!(filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running), Err(ScanIoError::Diagnostic(actual)) if actual == code)
             );
             let events = take_events();
             assert!(!events.iter().any(|e| matches!(e, Event::Enumerate(_))));
@@ -1458,7 +1475,9 @@ mod tests {
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("external-sentinel"), b"unchanged").unwrap();
-        let mut parent = filesystem().anchor_root(&saved(&root), &Running).unwrap();
+        let mut parent = filesystem()
+            .anchor_root(&ScanRoot::Workspace(saved(&root)), None, &Running)
+            .unwrap();
         let entry = parent.next_entry(&Running).unwrap().unwrap();
         let child = root.join("child");
         let moved = temp.path().join("moved");
@@ -1507,7 +1526,7 @@ mod tests {
         };
         take_events();
         assert!(matches!(
-            filesystem().anchor_root(&stored, &control),
+            filesystem().anchor_root(&ScanRoot::Workspace(stored.clone()), None, &control),
             Err(ScanIoError::Diagnostic(ScanDiagnosticCode::RootChanged))
         ));
         assert!(control.action.lock().unwrap().is_none());
@@ -1526,7 +1545,7 @@ mod tests {
             fs::create_dir(&path).unwrap();
         }
         let root = filesystem()
-            .anchor_root(&saved(temp.path()), &Running)
+            .anchor_root(&ScanRoot::Workspace(saved(temp.path())), None, &Running)
             .unwrap();
         take_events();
         let mut stack = vec![root];
@@ -1597,12 +1616,16 @@ mod tests {
         fs::create_dir(temp.path().join("child")).unwrap();
         let stored = saved(temp.path());
         let exercise = |operation: usize, control: &dyn ScanIoControl| {
-            let mut parent = filesystem().anchor_root(&stored, &Running).unwrap();
+            let mut parent = filesystem()
+                .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+                .unwrap();
             let entry = parent.next_entry(&Running).unwrap().unwrap();
             let child = parent.open_child(&entry, &Running).unwrap();
             let expected = child.identity();
             // next_entry needs its own fresh cursor, since the setup consumed the entry.
-            let mut next_cursor = filesystem().anchor_root(&stored, &Running).unwrap();
+            let mut next_cursor = filesystem()
+                .anchor_root(&ScanRoot::Workspace(stored.clone()), None, &Running)
+                .unwrap();
             take_events();
             let result = match operation {
                 0 => next_cursor.next_entry(control).map(|_| ()),

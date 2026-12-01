@@ -94,10 +94,12 @@ struct SlowFilesystem {
 impl ScanFilesystem for SlowFilesystem {
     fn anchor_root(
         &self,
-        root: &StoredWorkspace,
+        root: &dev_storage_core::scanner::ScanRoot,
+        _: Option<&mut dev_storage_core::scanner::DiscoveryBudget>,
         control: &dyn ScanIoControl,
     ) -> Result<Box<dyn ScanDirectory>, ScanIoError> {
-        if root.id.get() == 2 {
+        if matches!(root, dev_storage_core::scanner::ScanRoot::Workspace(root) if root.id.get() == 2)
+        {
             self.blocked.send(()).unwrap();
             self.release
                 .lock()
