@@ -152,17 +152,17 @@ pub struct RuntimeParentFingerprint {
     pub changed_at: RuntimeTimestamp,
 }
 
-/// Facts from one no-follow observation. Spelling must be checked by the native adapter.
+/// Facts and native spelling from one no-follow observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeObjectEvidence {
+pub struct RuntimeObjectEvidence<'a> {
     pub identity: ObjectIdentity,
     pub facts: ReadFacts,
-    pub exact_spelling: bool,
+    pub observed_name: &'a OsStr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeMarkerObservation {
-    pub object: RuntimeObjectEvidence,
+pub struct RuntimeMarkerObservation<'a> {
+    pub object: RuntimeObjectEvidence<'a>,
     pub mode: Option<u32>,
 }
 
@@ -195,9 +195,9 @@ impl RuntimeRootProof {
     pub fn new(
         key: RuntimeVersionKey,
         home: ObjectIdentity,
-        components: &[RuntimeObjectEvidence],
+        components: &[RuntimeObjectEvidence<'_>],
         parent: RuntimeParentFingerprint,
-        marker: Option<RuntimeMarkerObservation>,
+        marker: Option<RuntimeMarkerObservation<'_>>,
     ) -> Result<Self, RuntimeProofError> {
         use RuntimeProofError::{Unavailable, Unverified};
 
@@ -211,10 +211,19 @@ impl RuntimeRootProof {
         {
             return Err(Unavailable);
         }
-        for object in components {
+        let version = key.directory_name();
+        let expected_names = layout
+            .version_parent()
+            .iter()
+            .copied()
+            .chain(std::iter::once(version.as_str()))
+            .chain(layout.root_suffix().iter().copied())
+            .chain(std::iter::once("bin"));
+        for (object, name) in components.iter().zip(expected_names) {
             require_object(
                 *object,
                 home,
+                name,
                 EntryKind::Directory,
                 ReadDecision::EnumerateDirectory,
             )?;
@@ -223,6 +232,7 @@ impl RuntimeRootProof {
         require_object(
             marker.object,
             home,
+            "node",
             EntryKind::RegularFile,
             ReadDecision::MeasureMetadata,
         )?;
@@ -276,12 +286,13 @@ fn valid_identity(identity: ObjectIdentity) -> bool {
 }
 
 fn require_object(
-    object: RuntimeObjectEvidence,
+    object: RuntimeObjectEvidence<'_>,
     home: ObjectIdentity,
+    expected_name: &str,
     kind: EntryKind,
     decision: ReadDecision,
 ) -> Result<(), RuntimeProofError> {
-    if !object.exact_spelling || object.facts.kind != kind {
+    if object.observed_name != expected_name || object.facts.kind != kind {
         return Err(RuntimeProofError::Unverified);
     }
     if !valid_identity(object.identity)

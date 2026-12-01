@@ -1,12 +1,25 @@
 use crate::scanner::{Coverage, SafetyLevel, ScanMetrics};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderScanGroup {
     #[serde(rename = "javascript_caches")]
     JavaScriptCaches,
     NodeRuntimes,
+}
+
+impl<'de> Deserialize<'de> for ProviderScanGroup {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "javascript_caches" => Ok(Self::JavaScriptCaches),
+            "node_runtimes" => Ok(Self::NodeRuntimes),
+            value => Err(serde::de::Error::unknown_variant(
+                value,
+                &["javascript_caches", "node_runtimes"],
+            )),
+        }
+    }
 }
 
 /// Discriminants follow the fixed probing and first-owner accounting order.

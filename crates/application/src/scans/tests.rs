@@ -574,7 +574,7 @@ fn scan_lifecycle_encoded_snapshot_limit_retains_approved_prefix() {
     assert_eq!(terminal.stop_reason, Some(StopReason::ResultLimit));
     assert_eq!(terminal.metrics.observed_logical_bytes, DecimalQuantity(3));
     assert_eq!(terminal.entry_attempts, DecimalQuantity(2));
-    assert_eq!(terminal.workspaces[0].selected_path, "/fixture/a");
+    assert_eq!(terminal.workspaces()[0].selected_path, "/fixture/a");
     assert!(serde_json::to_vec(&terminal).unwrap().len() <= 131072);
     assert!(terminal
         .diagnostics
@@ -636,7 +636,7 @@ fn scan_lifecycle_unavailable_partial_and_panic_are_terminal() {
         assert!(!terminal.worker_active);
         assert!(terminal.finished_at.is_some());
         if case == 0 {
-            assert!(terminal.workspaces[0].metrics.is_none());
+            assert!(terminal.workspaces()[0].metrics.is_none());
             assert_eq!(terminal.coverage, Coverage::Unavailable);
         }
         if case == 2 {
@@ -784,9 +784,9 @@ fn scan_lifecycle_terminal_and_vector_limits_preserve_prefix() {
         assert_eq!(terminal.state, ScanState::Partial);
         assert_eq!(terminal.stop_reason, Some(StopReason::ResultLimit));
         assert_eq!(terminal.metrics.observed_logical_bytes, DecimalQuantity(3));
-        assert_eq!(terminal.workspaces.len(), 1);
-        assert_eq!(terminal.workspaces[0].display_name, "a");
-        assert!(terminal.workspaces[0].covered_by_workspace_ids.is_empty());
+        assert_eq!(terminal.workspaces().len(), 1);
+        assert_eq!(terminal.workspaces()[0].display_name, "a");
+        assert!(terminal.workspaces()[0].covered_by_workspace_ids.is_empty());
         assert!(terminal.diagnostics.len() <= 128);
         assert!(serde_json::to_vec(&terminal).unwrap().len() <= 131072);
     }
@@ -808,7 +808,7 @@ fn scan_scope_accepts_32_explicit_roots_in_numeric_order() {
         ids[0..32]
     );
     release.send(()).unwrap();
-    assert_eq!(wait_scan(&service).workspaces.len(), 32);
+    assert_eq!(wait_scan(&service).workspaces().len(), 32);
     assert_eq!(service.list_workspaces().unwrap().workspaces.len(), 33);
 }
 
@@ -886,12 +886,12 @@ fn scan_lifecycle_runner_initialization_failure_preserves_typed_error() {
     let terminal = wait_scan(&service);
     assert_eq!(terminal.state, ScanState::Error);
     assert_eq!(
-        terminal.failure.unwrap().code,
+        terminal.failure.as_ref().unwrap().code,
         ScanErrorCode::ResourceUnavailable
     );
     assert_eq!(terminal.stop_reason, None);
-    assert_eq!(terminal.workspaces.len(), 1);
-    assert!(terminal.workspaces[0].metrics.is_none());
+    assert_eq!(terminal.workspaces().len(), 1);
+    assert!(terminal.workspaces()[0].metrics.is_none());
     assert_eq!(terminal.coverage, Coverage::Unavailable);
 }
 
@@ -966,6 +966,13 @@ fn scan_lifecycle_explicit_shutdown_is_idempotent_and_retains_live_lease() {
     );
 }
 
+fn snapshot_rows(snapshot: &mut ScanSnapshot) -> &mut [WorkspaceScanResult] {
+    let ScanSnapshotScope::Workspaces(rows) = &mut snapshot.scope else {
+        unreachable!("workspace test snapshot");
+    };
+    rows
+}
+
 // Build a controlled 32-row envelope. Padding is sized with the independent full
 // JSON serializer, never the production size/reservation helpers under test.
 fn multi_root_envelope(
@@ -984,7 +991,7 @@ fn multi_root_envelope(
         row.coverage = Coverage::Partial;
         row.metrics = Some(update.metrics.clone());
     }
-    base.workspaces = update.workspaces;
+    base.scope = ScanSnapshotScope::Workspaces(update.workspaces);
     base.metrics = update.metrics;
     base.coverage = update.coverage;
     base.entry_attempts = update.entry_attempts;
@@ -993,7 +1000,7 @@ fn multi_root_envelope(
     let padding = bytes
         .checked_sub(serde_json::to_vec(&base).unwrap().len())
         .unwrap();
-    base.workspaces[0]
+    snapshot_rows(&mut base)[0]
         .selected_path
         .push_str(&"x".repeat(padding));
     assert_eq!(serde_json::to_vec(&base).unwrap().len(), bytes);
@@ -1001,8 +1008,11 @@ fn multi_root_envelope(
 }
 
 fn envelope_progress(snapshot: ScanSnapshot) -> ScanProgress {
+    let ScanSnapshotScope::Workspaces(workspaces) = snapshot.scope else {
+        unreachable!("workspace test snapshot");
+    };
     ScanProgress {
-        workspaces: snapshot.workspaces,
+        workspaces,
         metrics: snapshot.metrics,
         coverage: snapshot.coverage,
         diagnostics: snapshot.diagnostics,
@@ -1031,7 +1041,7 @@ fn scan_cancellation_reserve_rejects_unsafe_multi_root_publication() {
         old_reserve.revision = DecimalQuantity(u64::MAX);
         old_reserve.state = ScanState::Stopping;
         old_reserve.stop_reason = Some(StopReason::QuantityOverflow);
-        for row in &mut old_reserve.workspaces {
+        for row in snapshot_rows(&mut old_reserve) {
             row.state = WorkspaceScanState::Partial;
         }
         assert_eq!(serde_json::to_vec(&old_reserve).unwrap().len(), 126_976);
@@ -1039,7 +1049,7 @@ fn scan_cancellation_reserve_rejects_unsafe_multi_root_publication() {
         cancellation.revision = DecimalQuantity(4);
         cancellation.state = ScanState::Cancelling;
         cancellation.stop_reason = Some(StopReason::Cancelled);
-        for row in &mut cancellation.workspaces {
+        for row in snapshot_rows(&mut cancellation) {
             row.state = WorkspaceScanState::Cancelled;
         }
         assert_eq!(serde_json::to_vec(&cancellation).unwrap().len(), 127_015);
@@ -1068,7 +1078,7 @@ fn scan_cancellation_reserve_rejects_unsafe_multi_root_publication() {
     let stopped = service.current_scan().unwrap().session.unwrap();
     assert_eq!(stopped.state, ScanState::Stopping);
     assert_eq!(stopped.stop_reason, Some(StopReason::ResultLimit));
-    assert_eq!(stopped.workspaces[0].selected_path, "/fixture/0");
+    assert_eq!(stopped.workspaces()[0].selected_path, "/fixture/0");
     assert_eq!(stopped.metrics.observed_logical_bytes, DecimalQuantity(3));
     assert_eq!(stopped.entry_attempts, DecimalQuantity(2));
     assert!(stopped.worker_active);
@@ -1077,7 +1087,7 @@ fn scan_cancellation_reserve_rejects_unsafe_multi_root_publication() {
     let terminal = wait_scan(&service);
     assert_eq!(terminal.state, ScanState::Partial);
     assert_eq!(terminal.stop_reason, Some(StopReason::ResultLimit));
-    assert_eq!(terminal.workspaces[0].selected_path, "/fixture/0");
+    assert_eq!(terminal.workspaces()[0].selected_path, "/fixture/0");
     assert_eq!(terminal.metrics.observed_logical_bytes, DecimalQuantity(3));
 }
 
@@ -1100,7 +1110,7 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
         let safe = multi_root_envelope(base, &roots, 126_883, 2);
         assert!(live_fits(&safe));
         let mut over = safe.clone();
-        over.workspaces[0].selected_path.push('x');
+        snapshot_rows(&mut over)[0].selected_path.push('x');
         assert!(
             !live_fits(&over),
             "one byte beyond the cancellation reserve must reject"
@@ -1123,7 +1133,7 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
             } else {
                 ScanState::Stopping
             };
-            for row in &mut stopped.workspaces {
+            for row in snapshot_rows(&mut stopped) {
                 row.state = if reason == StopReason::Cancelled {
                     WorkspaceScanState::Cancelled
                 } else {
@@ -1181,12 +1191,12 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
     assert_eq!(cancelling.state, ScanState::Cancelling);
     assert_eq!(cancelling.stop_reason, Some(StopReason::Cancelled));
     assert!(cancelling
-        .workspaces
+        .workspaces()
         .iter()
         .all(|row| row.state == WorkspaceScanState::Cancelled));
     assert_eq!(
-        cancelling.workspaces[0].selected_path,
-        running.workspaces[0].selected_path
+        cancelling.workspaces()[0].selected_path,
+        running.workspaces()[0].selected_path
     );
     assert_eq!(
         cancelling.metrics.observed_logical_bytes,
@@ -1205,8 +1215,8 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
     assert_eq!(terminal.state, ScanState::Cancelled);
     assert!(!terminal.worker_active);
     assert_eq!(
-        terminal.workspaces[0].selected_path,
-        running.workspaces[0].selected_path
+        terminal.workspaces()[0].selected_path,
+        running.workspaces()[0].selected_path
     );
     assert_eq!(terminal.entry_attempts, DecimalQuantity(2));
     assert!(serde_json::to_vec(&terminal).unwrap().len() <= 131_072);

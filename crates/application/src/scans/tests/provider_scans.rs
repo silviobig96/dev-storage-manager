@@ -139,7 +139,7 @@ fn assert_rows(snapshot: &ScanSnapshot) {
         assert_eq!(row["rootId"], serde_json::to_value(spec.root_id).unwrap());
         assert_eq!(row["validatedProtection"]["safetyLevel"], "protected");
     }
-    assert!(snapshot.workspaces.is_empty());
+    assert!(snapshot.workspaces().is_empty());
     assert!(fits(snapshot, !snapshot.worker_active));
 }
 

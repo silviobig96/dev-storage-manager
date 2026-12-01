@@ -401,8 +401,16 @@ pub struct ProviderScanRequest {
 
 impl<'de> Deserialize<'de> for ProviderScanRequest {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+        use serde::de::{
+            value::{MapAccessDeserializer, StringDeserializer},
+            MapAccess, Visitor,
+        };
         use std::fmt;
+
+        fn mode_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ScanMode, D::Error> {
+            let mode = String::deserialize(deserializer)?;
+            ScanMode::deserialize(StringDeserializer::new(mode))
+        }
 
         #[derive(Deserialize)]
         #[serde(
@@ -413,6 +421,7 @@ impl<'de> Deserialize<'de> for ProviderScanRequest {
         struct RequestFields {
             request_id: ScanRequestId,
             expected_epoch: ScanEpoch,
+            #[serde(deserialize_with = "mode_string")]
             mode: ScanMode,
             group: ProviderScanGroup,
         }
@@ -552,11 +561,19 @@ pub struct WorkspaceScanResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanSnapshotScope {
-    Workspaces,
+    Workspaces(Vec<WorkspaceScanResult>),
     JavaScriptCaches(Box<DeveloperToolsResult>),
     NodeRuntimes(Box<NodeRuntimesResult>),
 }
 
+/// A retained snapshot owns its rows in a single scope.
+///
+/// ```compile_fail
+/// use dev_storage_core::scanner::{ScanSnapshot, WorkspaceScanResult};
+/// fn attach_workspace_rows(snapshot: ScanSnapshot, workspaces: Vec<WorkspaceScanResult>) -> ScanSnapshot {
+///     ScanSnapshot { workspaces, ..snapshot }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanSnapshot {
     pub session_id: ScanSessionId,
@@ -574,7 +591,6 @@ pub struct ScanSnapshot {
     pub failure: Option<ScanFailure>,
     /// Issued cursor next_entry calls, including EOF/failure; not measured objects.
     pub entry_attempts: DecimalQuantity,
-    pub workspaces: Vec<WorkspaceScanResult>,
     pub scope: ScanSnapshotScope,
     pub metrics: ScanMetrics,
     pub coverage: Coverage,
@@ -583,6 +599,13 @@ pub struct ScanSnapshot {
 }
 
 impl ScanSnapshot {
+    pub fn workspaces(&self) -> &[WorkspaceScanResult] {
+        match &self.scope {
+            ScanSnapshotScope::Workspaces(rows) => rows,
+            _ => &[],
+        }
+    }
+
     pub fn developer_tools(&self) -> Option<&DeveloperToolsResult> {
         match &self.scope {
             ScanSnapshotScope::JavaScriptCaches(result) => Some(result),
@@ -600,12 +623,7 @@ impl ScanSnapshot {
 
 impl Serialize for ScanSnapshot {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let provider_scope = !matches!(self.scope, ScanSnapshotScope::Workspaces);
-        if provider_scope && !self.workspaces.is_empty() {
-            return Err(serde::ser::Error::custom(
-                "Provider scan snapshots cannot contain workspace rows.",
-            ));
-        }
+        let provider_scope = !matches!(self.scope, ScanSnapshotScope::Workspaces(_));
         let mut value =
             serializer.serialize_struct("ScanSnapshot", 17 + usize::from(provider_scope))?;
         value.serialize_field("sessionId", &self.session_id)?;
@@ -620,9 +638,9 @@ impl Serialize for ScanSnapshot {
         value.serialize_field("stopReason", &self.stop_reason)?;
         value.serialize_field("failure", &self.failure)?;
         value.serialize_field("entryAttempts", &self.entry_attempts)?;
-        value.serialize_field("workspaces", &self.workspaces)?;
+        value.serialize_field("workspaces", self.workspaces())?;
         match &self.scope {
-            ScanSnapshotScope::Workspaces => {}
+            ScanSnapshotScope::Workspaces(_) => {}
             ScanSnapshotScope::JavaScriptCaches(result) => {
                 value.serialize_field("developerTools", result)?
             }
@@ -1315,12 +1333,13 @@ mod tests {
             stop_reason: serde_json::from_value(json["stopReason"].clone()).unwrap(),
             failure: serde_json::from_value(json["failure"].clone()).unwrap(),
             entry_attempts: serde_json::from_value(json["entryAttempts"].clone()).unwrap(),
-            workspaces: serde_json::from_value(json["workspaces"].clone()).unwrap(),
+            scope: ScanSnapshotScope::Workspaces(
+                serde_json::from_value(json["workspaces"].clone()).unwrap(),
+            ),
             metrics: serde_json::from_value(json["metrics"].clone()).unwrap(),
             coverage: serde_json::from_value(json["coverage"].clone()).unwrap(),
             diagnostics: serde_json::from_value(json["diagnostics"].clone()).unwrap(),
             protection: super::super::measurement_protection(),
-            scope: ScanSnapshotScope::Workspaces,
         };
         assert_eq!(serde_json::to_value(&snapshot).unwrap(), json);
         snapshot.metrics.observed_allocated_bytes = Some(DecimalQuantity(0));

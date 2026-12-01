@@ -249,20 +249,21 @@ fn initial(
         stop_reason: None,
         failure: None,
         entry_attempts: DecimalQuantity(0),
-        workspaces: roots
-            .iter()
-            .map(|r| WorkspaceScanResult {
-                workspace_id: r.id,
-                display_name: WorkspaceRecord::from(r).display_name,
-                selected_path: r.root.selected_path.clone(),
-                state: WorkspaceScanState::Pending,
-                metrics: None,
-                coverage: Coverage::Unavailable,
-                covered_by_workspace_ids: vec![],
-            })
-            .collect(),
         scope: match request {
-            ScanIntent::Workspace(_) => ScanSnapshotScope::Workspaces,
+            ScanIntent::Workspace(_) => ScanSnapshotScope::Workspaces(
+                roots
+                    .iter()
+                    .map(|r| WorkspaceScanResult {
+                        workspace_id: r.id,
+                        display_name: WorkspaceRecord::from(r).display_name,
+                        selected_path: r.root.selected_path.clone(),
+                        state: WorkspaceScanState::Pending,
+                        metrics: None,
+                        coverage: Coverage::Unavailable,
+                        covered_by_workspace_ids: vec![],
+                    })
+                    .collect(),
+            ),
             ScanIntent::DeveloperTools(_) => {
                 ScanSnapshotScope::JavaScriptCaches(Box::new(DeveloperToolsResult::pending()))
             }
@@ -287,28 +288,33 @@ fn incomplete(snapshot: &mut ScanSnapshot, cancelled: bool) {
         snapshot.coverage = Coverage::Partial;
     }
     partial_metrics(&mut snapshot.metrics);
-    if let ScanSnapshotScope::JavaScriptCaches(tools) = &mut snapshot.scope {
-        if snapshot.metrics.allocation_measured_files.0 == 0 {
-            snapshot.metrics.allocated_coverage = Coverage::Unavailable;
-            snapshot.metrics.observed_allocated_bytes = None;
+    match &mut snapshot.scope {
+        ScanSnapshotScope::JavaScriptCaches(tools) => {
+            if snapshot.metrics.allocation_measured_files.0 == 0 {
+                snapshot.metrics.allocated_coverage = Coverage::Unavailable;
+                snapshot.metrics.observed_allocated_bytes = None;
+            }
+            tools.mark_incomplete();
         }
-        tools.mark_incomplete();
-    }
-    for row in &mut snapshot.workspaces {
-        if row.state == WorkspaceScanState::Unavailable {
-            continue;
+        ScanSnapshotScope::Workspaces(rows) => {
+            for row in rows {
+                if row.state == WorkspaceScanState::Unavailable {
+                    continue;
+                }
+                row.state = if cancelled {
+                    WorkspaceScanState::Cancelled
+                } else {
+                    WorkspaceScanState::Partial
+                };
+                if row.coverage != Coverage::Unavailable {
+                    row.coverage = Coverage::Partial;
+                }
+                if let Some(metrics) = &mut row.metrics {
+                    partial_metrics(metrics);
+                }
+            }
         }
-        row.state = if cancelled {
-            WorkspaceScanState::Cancelled
-        } else {
-            WorkspaceScanState::Partial
-        };
-        if row.coverage != Coverage::Unavailable {
-            row.coverage = Coverage::Partial;
-        }
-        if let Some(metrics) = &mut row.metrics {
-            partial_metrics(metrics);
-        }
+        ScanSnapshotScope::NodeRuntimes(_) => {}
     }
 }
 fn stopped(snapshot: &mut ScanSnapshot, reason: StopReason) {
@@ -394,14 +400,11 @@ fn replace_progress(
     tools: Option<DeveloperToolsResult>,
 ) -> bool {
     let limits = ScanLimits::for_mode(candidate.mode);
-    if !matches!(
-        (&candidate.scope, &tools),
-        (ScanSnapshotScope::Workspaces, None) | (ScanSnapshotScope::JavaScriptCaches(_), Some(_))
-    ) || progress.workspaces.len() != candidate.workspaces.len()
+    if progress.workspaces.len() != candidate.workspaces().len()
         || progress
             .workspaces
             .iter()
-            .zip(&candidate.workspaces)
+            .zip(candidate.workspaces())
             .any(|(a, b)| a.workspace_id != b.workspace_id)
         || progress
             .workspaces
@@ -411,12 +414,11 @@ fn replace_progress(
     {
         return false;
     }
-    if let (ScanSnapshotScope::JavaScriptCaches(current), Some(tools)) =
-        (&mut candidate.scope, tools)
-    {
-        **current = tools;
+    match (&mut candidate.scope, tools) {
+        (ScanSnapshotScope::Workspaces(rows), None) => *rows = progress.workspaces,
+        (ScanSnapshotScope::JavaScriptCaches(current), Some(tools)) => **current = tools,
+        _ => return false,
     }
-    candidate.workspaces = progress.workspaces;
     candidate.metrics = progress.metrics;
     candidate.coverage = progress.coverage;
     candidate.diagnostics = progress.diagnostics;
@@ -446,7 +448,7 @@ fn publish(
     }
     let mut candidate = session.snapshot.clone();
     let valid = replace_progress(&mut candidate, progress, tools);
-    if candidate.workspaces.iter().any(|r| r.metrics.is_some())
+    if candidate.workspaces().iter().any(|r| r.metrics.is_some())
         || candidate
             .developer_tools()
             .is_some_and(|tools| tools.variants().iter().any(|r| r.metrics().is_some()))

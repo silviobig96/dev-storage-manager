@@ -423,7 +423,6 @@ fn receipt(
         stop_reason: report.stop_reason,
         failure: report.failure.clone(),
         entry_attempts: report.progress.entry_attempts,
-        workspaces: vec![],
         scope: ScanSnapshotScope::JavaScriptCaches(Box::new(rows.clone())),
         metrics: report.progress.metrics.clone(),
         coverage: report.progress.coverage,

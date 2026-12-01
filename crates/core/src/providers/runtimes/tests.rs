@@ -169,7 +169,7 @@ fn identity(file_id: u64) -> ObjectIdentity {
     }
 }
 
-fn ordinary(file_id: u64, kind: EntryKind) -> RuntimeObjectEvidence {
+fn ordinary(file_id: u64, kind: EntryKind, name: &str) -> RuntimeObjectEvidence<'_> {
     RuntimeObjectEvidence {
         identity: identity(file_id),
         facts: ReadFacts {
@@ -180,20 +180,27 @@ fn ordinary(file_id: u64, kind: EntryKind) -> RuntimeObjectEvidence {
             cloud: CloudFact::Materialized,
             root_too_broad: false,
         },
-        exact_spelling: true,
+        observed_name: OsStr::new(name),
     }
 }
 
 fn proof_parts(
     layout: RuntimeLayout,
+    version: &str,
 ) -> (
-    Vec<RuntimeObjectEvidence>,
+    Vec<RuntimeObjectEvidence<'_>>,
     RuntimeParentFingerprint,
-    RuntimeMarkerObservation,
+    RuntimeMarkerObservation<'_>,
 ) {
-    let len = layout.version_parent().len() + layout.root_suffix().len() + 2;
-    let components: Vec<_> = (1..=len as u64)
-        .map(|file_id| ordinary(file_id, EntryKind::Directory))
+    let components: Vec<_> = layout
+        .version_parent()
+        .iter()
+        .copied()
+        .chain(std::iter::once(version))
+        .chain(layout.root_suffix().iter().copied())
+        .chain(std::iter::once("bin"))
+        .enumerate()
+        .map(|(index, name)| ordinary(index as u64 + 1, EntryKind::Directory, name))
         .collect();
     let parent = RuntimeParentFingerprint {
         identity: components[layout.version_parent().len() - 1].identity,
@@ -207,23 +214,39 @@ fn proof_parts(
         },
     };
     let marker = RuntimeMarkerObservation {
-        object: ordinary(110, EntryKind::RegularFile),
+        object: ordinary(110, EntryKind::RegularFile, "node"),
         mode: Some(0o100_501),
     };
     (components, parent, marker)
 }
 
 fn proof(layout: RuntimeLayout, version: u32) -> RuntimeRootProof {
-    let (components, parent, marker) = proof_parts(layout);
     let key = RuntimeVersionKey::new(layout, RuntimeVersion::new(version, 0, 0));
+    let name = key.directory_name();
+    let (components, parent, marker) = proof_parts(layout, &name);
     RuntimeRootProof::new(key, identity(0), &components, parent, Some(marker)).unwrap()
+}
+
+#[test]
+fn runtime_proof_binds_observed_spelling_to_the_numeric_key_and_layout() {
+    let layout = RuntimeLayout::FnmXdgDefault;
+    let version = RuntimeVersion::new(22, 10, 0);
+    let (components, parent, marker) = proof_parts(layout, "v22.10.0");
+    let other_version = RuntimeVersionKey::new(layout, RuntimeVersion::new(22, 9, 0));
+    let other_layout = RuntimeVersionKey::new(RuntimeLayout::FnmAppleData, version);
+    assert_eq!(
+        [other_version, other_layout].map(|key| {
+            RuntimeRootProof::new(key, identity(0), &components, parent, Some(marker)).map(|_| ())
+        }),
+        [Err(RuntimeProofError::Unverified); 2]
+    );
 }
 
 #[test]
 fn runtime_incomplete_or_unsupported_evidence_cannot_promote_a_candidate() {
     let layout = RuntimeLayout::FnmXdgDefault;
     let key = RuntimeVersionKey::new(layout, RuntimeVersion::new(22, 10, 0));
-    let (components, parent, marker) = proof_parts(layout);
+    let (components, parent, marker) = proof_parts(layout, "v22.10.0");
     let admit = |chain: &[RuntimeObjectEvidence], fingerprint, marker| {
         RuntimeRootProof::new(key, identity(0), chain, fingerprint, marker)
     };
@@ -291,16 +314,16 @@ fn runtime_incomplete_or_unsupported_evidence_cannot_promote_a_candidate() {
     );
     for (object, expected) in [
         (
-            ordinary(110, EntryKind::Directory),
+            ordinary(110, EntryKind::Directory, "node"),
             RuntimeProofError::Unverified,
         ),
         (
-            ordinary(110, EntryKind::Symlink),
+            ordinary(110, EntryKind::Symlink, "node"),
             RuntimeProofError::Unverified,
         ),
         (
             RuntimeObjectEvidence {
-                exact_spelling: false,
+                observed_name: OsStr::new("Node"),
                 ..marker.object
             },
             RuntimeProofError::Unverified,
@@ -356,7 +379,7 @@ fn runtime_incomplete_or_unsupported_evidence_cannot_promote_a_candidate() {
         );
     }
     let mut wrong_bin = components.clone();
-    *wrong_bin.last_mut().unwrap() = ordinary(110, EntryKind::Symlink);
+    *wrong_bin.last_mut().unwrap() = ordinary(110, EntryKind::Symlink, "bin");
     assert_eq!(
         admit(&wrong_bin, parent, Some(marker)),
         Err(RuntimeProofError::Unverified)
@@ -551,11 +574,7 @@ fn metrics(coverage: Coverage) -> ScanMetrics {
     }
 }
 
-fn snapshot(
-    state: ScanState,
-    scope: ScanSnapshotScope,
-    workspaces: Vec<WorkspaceScanResult>,
-) -> ScanSnapshot {
+fn snapshot(state: ScanState, scope: ScanSnapshotScope) -> ScanSnapshot {
     let epoch = ScanEpoch::new(42, 1, 0);
     let (terminal, coverage, attempts, stop_reason) = match state {
         ScanState::Validating => (false, Coverage::Unavailable, 0, None),
@@ -577,7 +596,6 @@ fn snapshot(
         stop_reason,
         failure: None,
         entry_attempts: DecimalQuantity(attempts),
-        workspaces,
         scope,
         metrics: metrics(coverage),
         coverage,
@@ -665,8 +683,7 @@ fn runtime_workspace_and_cache_snapshots_keep_exact_legacy_wire_forms() {
         assert_eq!(
             serde_json::to_value(snapshot(
                 state,
-                ScanSnapshotScope::Workspaces,
-                vec![workspace_row(state)]
+                ScanSnapshotScope::Workspaces(vec![workspace_row(state)]),
             ))
             .unwrap(),
             expected
@@ -709,7 +726,6 @@ fn runtime_workspace_and_cache_snapshots_keep_exact_legacy_wire_forms() {
             serde_json::to_value(snapshot(
                 state,
                 ScanSnapshotScope::JavaScriptCaches(Box::new(tools)),
-                vec![]
             ))
             .unwrap(),
             expected
@@ -720,8 +736,10 @@ fn runtime_workspace_and_cache_snapshots_keep_exact_legacy_wire_forms() {
 #[test]
 fn runtime_snapshot_serializes_only_the_node_scope_from_first_publication() {
     let state = ScanState::Validating;
-    let node = || ScanSnapshotScope::NodeRuntimes(Box::new(NodeRuntimesResult::pending()));
-    let wire = serde_json::to_value(snapshot(state, node(), vec![])).unwrap();
+    let node = ScanSnapshotScope::NodeRuntimes(Box::new(NodeRuntimesResult::pending()));
+    let snapshot = snapshot(state, node);
+    assert!(snapshot.workspaces().is_empty());
+    let wire = serde_json::to_value(snapshot).unwrap();
     assert!(wire.get("developerTools").is_none());
     assert!(wire.get("scope").is_none());
     assert_eq!(wire["workspaces"], json!([]));
@@ -750,11 +768,4 @@ fn runtime_snapshot_serializes_only_the_node_scope_from_first_publication() {
     assert!(managers
         .iter()
         .all(|row| row["metrics"] == Value::Null && row["versions"] == json!([])));
-    assert!(serde_json::to_value(snapshot(state, node(), vec![workspace_row(state)])).is_err());
-    assert!(serde_json::to_value(snapshot(
-        state,
-        ScanSnapshotScope::JavaScriptCaches(Box::new(DeveloperToolsResult::pending())),
-        vec![workspace_row(state)]
-    ))
-    .is_err());
 }

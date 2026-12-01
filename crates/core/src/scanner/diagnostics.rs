@@ -226,8 +226,7 @@ mod tests {
             stop_reason: None,
             failure: None,
             entry_attempts: DecimalQuantity(0),
-            scope: ScanSnapshotScope::Workspaces,
-            workspaces: vec![WorkspaceScanResult {
+            scope: ScanSnapshotScope::Workspaces(vec![WorkspaceScanResult {
                 workspace_id: WorkspaceId::try_from(7).unwrap(),
                 display_name: "synthetic".into(),
                 selected_path: String::new(),
@@ -235,22 +234,28 @@ mod tests {
                 metrics: None,
                 coverage: Coverage::Partial,
                 covered_by_workspace_ids: vec![],
-            }],
+            }]),
             metrics: ScanAccounting::new(limits).unwrap().snapshot().metrics,
             coverage: Coverage::CompleteWithinPolicy,
             protection: measurement_protection(),
             diagnostics: vec![],
         };
+        fn selected_path(snapshot: &mut ScanSnapshot) -> &mut String {
+            let ScanSnapshotScope::Workspaces(rows) = &mut snapshot.scope else {
+                unreachable!("workspace test snapshot");
+            };
+            &mut rows[0].selected_path
+        }
         let baseline = serde_json::to_vec(&snapshot).unwrap().len();
-        snapshot.workspaces[0].selected_path = "x".repeat(126_976 - baseline);
+        *selected_path(&mut snapshot) = "x".repeat(126_976 - baseline);
         assert_eq!(serde_json::to_vec(&snapshot).unwrap().len(), 126_976);
         assert_eq!(guard.check_snapshot(126_976), Ok(()));
-        snapshot.workspaces[0].selected_path.push('x');
+        selected_path(&mut snapshot).push('x');
         assert_eq!(
             guard.check_snapshot(serde_json::to_vec(&snapshot).unwrap().len()),
             Err(StopReason::ResultLimit)
         );
-        snapshot.workspaces[0].selected_path.pop();
+        selected_path(&mut snapshot).pop();
         snapshot.state = ScanState::Partial;
         snapshot.coverage = Coverage::Partial;
         snapshot.finished_at = Some(DecimalQuantity(u64::MAX));
