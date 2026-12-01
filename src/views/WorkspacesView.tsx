@@ -310,7 +310,8 @@ export function WorkspacesView({
             {toolsStatus(scan)}
           </p>
           {toolsGroup === 'javascript_caches' &&
-            (!pendingTools || scan.snapshot?.workerActive) && (
+            (!pendingTools ||
+              (scan.status === 'ready' && scan.snapshot?.workerActive)) && (
               <p>Scan group · JavaScript Caches</p>
             )}
           {openTools && (

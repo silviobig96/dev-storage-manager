@@ -915,21 +915,30 @@ describe('Workspaces view', () => {
   });
 });
 
-it('identifies the pending Node request without attributing an older cache group to it', async () => {
-  render(
-    <Harness
-      scan={scanController({
-        status: 'unavailable',
-        pendingStart: { scope: 'tools', group: 'node_runtimes', mode: 'quick' },
-        snapshot: scanSnapshot({
-          workspaces: [],
-          developerTools: { variants: [] },
-        }),
-      })}
-    />,
-  );
-  expect(
-    await screen.findByText('Check the Node Runtimes request in Overview.'),
-  ).toBeVisible();
-  expect(screen.queryByText('Scan group · JavaScript Caches')).toBeNull();
-});
+it.each([false, true])(
+  'identifies the pending Node request after losing cache status (last worker active: %s)',
+  async (workerActive) => {
+    render(
+      <Harness
+        scan={scanController({
+          status: 'unavailable',
+          pendingStart: {
+            scope: 'tools',
+            group: 'node_runtimes',
+            mode: 'quick',
+          },
+          snapshot: scanSnapshot({
+            workerActive,
+            state: workerActive ? 'running' : 'completed',
+            workspaces: [],
+            developerTools: { variants: [] },
+          }),
+        })}
+      />,
+    );
+    expect(
+      await screen.findByText('Check the Node Runtimes request in Overview.'),
+    ).toBeVisible();
+    expect(screen.queryByText('Scan group · JavaScript Caches')).toBeNull();
+  },
+);
