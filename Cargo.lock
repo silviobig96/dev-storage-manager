@@ -694,6 +694,7 @@ dependencies = [
  "dev-storage-core",
  "dev-storage-persistence",
  "dev-storage-platform",
+ "libc",
  "objc2-web-kit",
  "serde",
  "serde_json",

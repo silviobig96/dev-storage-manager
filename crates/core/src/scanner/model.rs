@@ -641,6 +641,7 @@ impl From<StopReason> for ScanDiagnosticCode {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanDiagnostic {
+    pub provider_root_id: Option<ProviderRootId>,
     pub workspace_id: Option<WorkspaceId>,
     pub code: ScanDiagnosticCode,
     pub severity: DiagnosticSeverity,
@@ -649,12 +650,29 @@ pub struct ScanDiagnostic {
 
 impl Serialize for ScanDiagnostic {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut value = serializer.serialize_struct("ScanDiagnostic", 5)?;
+        let mut value = serializer.serialize_struct(
+            "ScanDiagnostic",
+            5 + usize::from(self.provider_root_id.is_some()),
+        )?;
         value.serialize_field("workspaceId", &self.workspace_id)?;
         value.serialize_field("code", &self.code)?;
         value.serialize_field("severity", &self.severity)?;
         value.serialize_field("count", &self.count)?;
-        value.serialize_field("message", self.code.message())?;
+        let message = match (self.provider_root_id, self.code) {
+            (Some(_), ScanDiagnosticCode::RootMissing) => "The cache folder could not be found.",
+            (Some(_), ScanDiagnosticCode::RootDenied) => "Access to the cache folder was denied.",
+            (Some(_), ScanDiagnosticCode::RootChanged) => {
+                "The cache folder changed after discovery."
+            }
+            (Some(_), ScanDiagnosticCode::RootTooBroad) => {
+                "The cache folder is outside the allowed scope."
+            }
+            _ => self.code.message(),
+        };
+        value.serialize_field("message", message)?;
+        if let Some(id) = self.provider_root_id {
+            value.serialize_field("providerRootId", &id)?;
+        }
         value.end()
     }
 }
@@ -1014,6 +1032,7 @@ mod tests {
     #[test]
     fn scan_provider_discovery_diagnostic_serialization_contains_only_fixed_copy() {
         let diagnostic = ScanDiagnostic {
+            provider_root_id: None,
             workspace_id: None,
             code: ScanDiagnosticCode::ProviderEvidenceMissing,
             severity: DiagnosticSeverity::Warning,

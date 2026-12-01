@@ -1,4 +1,4 @@
-use dev_storage_application::{ApplicationService, MetadataScanRunner};
+use dev_storage_application::{ApplicationService, MetadataProviderRunner, MetadataScanRunner};
 use dev_storage_persistence::Database;
 use dev_storage_platform::{MacOsAdapter, PlatformAdapter};
 use std::sync::Arc;
@@ -10,6 +10,10 @@ pub(crate) fn application_service(database: Database) -> ApplicationService<MacO
         database,
         Arc::new(MetadataScanRunner::new(MacOsAdapter.scan_filesystem())),
     )
+    .with_developer_tools_scan_runner(Arc::new(MetadataProviderRunner::new(
+        MacOsAdapter.provider_discovery(),
+        MacOsAdapter.scan_filesystem(),
+    )))
 }
 
 /// Request cancellation/publication stop without preventing exit or joining I/O.

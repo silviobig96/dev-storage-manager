@@ -9,7 +9,7 @@ mod provider_scans;
 mod scans;
 mod workspaces;
 pub use activity::{ActivityGate, WorkspaceChangeGuard};
-pub use provider_scans::DeveloperToolsScanRunner;
+pub use provider_scans::{DeveloperToolsScanRunner, MetadataProviderRunner};
 pub use scans::{MetadataScanRunner, ScanRunner};
 
 pub struct ApplicationService<A> {

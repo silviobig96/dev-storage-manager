@@ -3,9 +3,9 @@ pub mod scanner;
 
 use dev_storage_core::workspaces::{AvailabilityObservation, ValidatedWorkspace, WorkspaceFailure};
 use dev_storage_core::Platform;
-#[cfg(all(test, target_os = "macos"))]
-pub use macos::fixture_provider_adapters;
 pub use macos::MacOsAdapter;
+#[cfg(all(test, target_os = "macos"))]
+pub use macos::{fixture_provider_adapters, fixture_scan_receipt};
 use std::path::Path;
 
 pub trait PlatformAdapter: Send + Sync {

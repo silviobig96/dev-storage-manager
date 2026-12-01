@@ -213,7 +213,7 @@ fn fits(snapshot: &ScanSnapshot, terminal: bool) -> bool {
         guard.check_snapshot(bytes).is_ok()
     }
 }
-fn empty_metrics() -> ScanMetrics {
+pub(super) fn empty_metrics() -> ScanMetrics {
     ScanMetrics {
         observed_logical_bytes: DecimalQuantity(0),
         observed_allocated_bytes: None,
@@ -318,9 +318,10 @@ fn terminal_diagnostic(snapshot: &mut ScanSnapshot, reason: StopReason) {
         && !snapshot
             .diagnostics
             .iter()
-            .any(|d| d.workspace_id.is_none() && d.code == code)
+            .any(|d| d.workspace_id.is_none() && d.provider_root_id.is_none() && d.code == code)
     {
         snapshot.diagnostics.push(ScanDiagnostic {
+            provider_root_id: None,
             workspace_id: None,
             code,
             severity: DiagnosticSeverity::Warning,

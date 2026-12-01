@@ -595,6 +595,7 @@ fn scan_lifecycle_unavailable_partial_and_panic_are_terminal() {
                 update.coverage = Coverage::Unavailable;
                 update.metrics = empty_metrics();
                 update.diagnostics.push(ScanDiagnostic {
+                    provider_root_id: None,
                     workspace_id: Some(roots[0].id),
                     code: ScanDiagnosticCode::RootDenied,
                     severity: DiagnosticSeverity::Error,
@@ -759,6 +760,7 @@ fn scan_lifecycle_terminal_and_vector_limits_preserve_prefix() {
                 2 => {
                     invalid.diagnostics = vec![
                         ScanDiagnostic {
+                            provider_root_id: None,
                             workspace_id: None,
                             code: ScanDiagnosticCode::EntryDenied,
                             severity: DiagnosticSeverity::Warning,
@@ -1142,6 +1144,7 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
             stopped.finished_at = Some(DecimalQuantity(u64::MAX));
             stopped.failure = Some(failure(ScanErrorCode::ApplicationUnavailable));
             stopped.diagnostics.push(ScanDiagnostic {
+                provider_root_id: None,
                 workspace_id: None,
                 code: reason.into(),
                 severity: DiagnosticSeverity::Warning,

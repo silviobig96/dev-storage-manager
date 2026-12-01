@@ -61,6 +61,7 @@ impl DeveloperToolsScanRunner for Fixture {
             FixtureFinish::OverBudget => {
                 progress.diagnostics = vec![
                     ScanDiagnostic {
+                        provider_root_id: None,
                         workspace_id: None,
                         code: ScanDiagnosticCode::ResultLimit,
                         severity: DiagnosticSeverity::Warning,

@@ -10,17 +10,19 @@ pub struct RootDiagnostic {
     pub count: DecimalQuantity,
 }
 
-impl RootDiagnostic {
-    pub(super) fn into_workspace(self) -> ScanDiagnostic {
-        let workspace_id = self.root.map(|key| match key {
-            ScanRootKey::Workspace(id) => id,
-            ScanRootKey::Provider(_) => unreachable!("workspace-only projection"),
-        });
-        ScanDiagnostic {
+impl From<RootDiagnostic> for ScanDiagnostic {
+    fn from(group: RootDiagnostic) -> Self {
+        let (workspace_id, provider_root_id) = match group.root {
+            Some(ScanRootKey::Workspace(id)) => (Some(id), None),
+            Some(ScanRootKey::Provider(id)) => (None, Some(id)),
+            None => (None, None),
+        };
+        Self {
             workspace_id,
-            code: self.code,
-            severity: self.severity,
-            count: self.count,
+            provider_root_id,
+            code: group.code,
+            severity: group.severity,
+            count: group.count,
         }
     }
 }
@@ -187,7 +189,7 @@ mod tests {
         let json = serde_json::to_value(
             snapshot
                 .into_iter()
-                .map(RootDiagnostic::into_workspace)
+                .map(ScanDiagnostic::from)
                 .collect::<Vec<_>>(),
         )
         .unwrap();
@@ -251,6 +253,7 @@ mod tests {
         snapshot.worker_active = false;
         snapshot.stop_reason = Some(StopReason::ResultLimit);
         snapshot.diagnostics.push(ScanDiagnostic {
+            provider_root_id: None,
             workspace_id: None,
             code: ScanDiagnosticCode::ResultLimit,
             severity: DiagnosticSeverity::Warning,

@@ -961,8 +961,15 @@ pub(super) mod tests {
             }
         });
     }
+    // Large native smoke fixtures count descriptors without retaining per-call events.
+    thread_local! { static TRACE_EVENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+    pub(in super::super) fn disable_event_trace() {
+        TRACE_EVENTS.with(|enabled| enabled.set(false));
+    }
     pub(super) fn record(event: Event) {
-        EVENTS.with(|events| events.borrow_mut().push(event));
+        if TRACE_EVENTS.with(|enabled| enabled.get()) {
+            EVENTS.with(|events| events.borrow_mut().push(event));
+        }
     }
     pub(in super::super) fn take_events() -> Vec<Event> {
         EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))

@@ -141,7 +141,7 @@ impl RootScanProgress {
             diagnostics: self
                 .diagnostics
                 .into_iter()
-                .map(RootDiagnostic::into_workspace)
+                .map(ScanDiagnostic::from)
                 .collect(),
             entry_attempts: self.entry_attempts,
         }
@@ -228,11 +228,36 @@ pub fn scan_roots(
 }
 
 pub(super) fn scan_roots_with_limits(
+    roots: Vec<ScanRoot>,
+    limits: ScanLimits,
+    fs: &dyn ScanFilesystem,
+    control: &ScanControl,
+    discovery_attempts: u64,
+    publish: &mut dyn FnMut(RootScanProgress),
+) -> RootScanReport {
+    let diagnostics = match ScanDiagnostics::new(limits) {
+        Ok(groups) => groups,
+        Err(failure) => return failed_report(failure, discovery_attempts),
+    };
+    scan_roots_with_diagnostics(
+        roots,
+        limits,
+        fs,
+        control,
+        discovery_attempts,
+        diagnostics,
+        publish,
+    )
+}
+
+/// Continue the existing DFS with the same bounded group accumulator used during discovery.
+pub fn scan_roots_with_diagnostics(
     mut roots: Vec<ScanRoot>,
     limits: ScanLimits,
     fs: &dyn ScanFilesystem,
     control: &ScanControl,
     discovery_attempts: u64,
+    diagnostics: ScanDiagnostics,
     publish: &mut dyn FnMut(RootScanProgress),
 ) -> RootScanReport {
     if roots.len() > limits.max_requested_roots() {
@@ -259,7 +284,7 @@ pub(super) fn scan_roots_with_limits(
     if let Some(code) = invalid {
         return failed_report(ScanFailure { code }, discovery_attempts);
     }
-    let mut engine = match Engine::new(roots, limits, discovery_attempts) {
+    let mut engine = match Engine::new(roots, limits, discovery_attempts, diagnostics) {
         Ok(engine) => engine,
         Err(failure) => return failed_report(failure, discovery_attempts),
     };
@@ -365,13 +390,18 @@ struct Engine {
     current_root: usize,
 }
 impl Engine {
-    fn new(roots: Vec<ScanRoot>, limits: ScanLimits, attempts: u64) -> Result<Self, ScanFailure> {
+    fn new(
+        roots: Vec<ScanRoot>,
+        limits: ScanLimits,
+        attempts: u64,
+        diagnostics: ScanDiagnostics,
+    ) -> Result<Self, ScanFailure> {
         Ok(Self {
             states: vec![WorkspaceScanState::Pending; roots.len()],
             measured: vec![false; roots.len()],
             roots,
             accounting: ScanAccounting::new(limits)?,
-            diagnostics: ScanDiagnostics::new(limits)?,
+            diagnostics,
             limits,
             attempts,
             stop_reason: None,
