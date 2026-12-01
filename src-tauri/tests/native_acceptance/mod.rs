@@ -2,6 +2,7 @@ mod acl;
 mod geometry;
 mod interaction;
 mod provider_smoke;
+mod provider_ui;
 mod scan_smoke;
 mod scan_ui;
 mod scanner;
@@ -28,6 +29,7 @@ pub enum NativeCase {
     ScannerAcl,
     ProviderAcl,
     ProviderSmoke,
+    ProviderUi,
     ScanSmoke,
     ScanUi,
 }
@@ -61,6 +63,7 @@ struct Fixture {
     runner: Option<Arc<scanner::CountedRunner>>,
     provider_runner: Option<Arc<crate::scans::tests::CountedProviderRunner>>,
     smoke: Option<Arc<provider_smoke::Smoke>>,
+    provider_ui: Option<Arc<provider_ui::ProviderUi>>,
     ui_runner: Option<Arc<scan_ui::UiRunner>>,
     database_path: PathBuf,
     _directory: tempfile::TempDir,
@@ -99,12 +102,13 @@ pub fn main() {
         Some("inherited-layout") => NativeCase::InheritedLayout,
         Some("scanner-acl") => NativeCase::ScannerAcl,
         Some("provider-acl") => NativeCase::ProviderAcl,
+        Some("provider-ui") => NativeCase::ProviderUi,
         Some("provider-smoke") => NativeCase::ProviderSmoke,
         Some("scan-smoke") => NativeCase::ScanSmoke,
         Some("scan-ui") => NativeCase::ScanUi,
         _ => {
             eprintln!(
-                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|provider-smoke|scan-smoke|scan-ui"
+                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|provider-smoke|provider-ui|scan-smoke|scan-ui"
             );
             std::process::exit(2);
         }
@@ -121,7 +125,7 @@ pub fn main() {
 pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("dsm-native-acceptance-");
-    let directory = if matches!(case, NativeCase::ProviderSmoke) {
+    let directory = if matches!(case, NativeCase::ProviderSmoke | NativeCase::ProviderUi) {
         builder.tempdir_in("/private/tmp")
     } else {
         builder.tempdir()
@@ -129,6 +133,9 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     .map_err(transport)?;
     let smoke = matches!(case, NativeCase::ProviderSmoke)
         .then(|| provider_smoke::Smoke::build(directory.path()).map(Arc::new))
+        .transpose()?;
+    let provider_ui = matches!(case, NativeCase::ProviderUi)
+        .then(|| provider_ui::ProviderUi::build(directory.path()).map(Arc::new))
         .transpose()?;
     let database_path = directory.path().join("fixture.sqlite");
     let database = Database::open(&database_path).map_err(transport)?;
@@ -150,6 +157,13 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
             database,
             ui_runner.as_ref().unwrap().clone(),
         ),
+        None if matches!(case, NativeCase::ProviderUi) => ApplicationService::new_with_scan_runner(
+            MacOsAdapter,
+            database,
+            Arc::new(dev_storage_application::MetadataScanRunner::new(
+                crate::PlatformAdapter::scan_filesystem(&MacOsAdapter),
+            )),
+        ),
         None if matches!(case, NativeCase::ScanSmoke) => {
             crate::native_runtime::application_service(database)
         }
@@ -157,22 +171,38 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     };
     let service = Arc::new(match &provider_runner {
         Some(runner) => service.with_developer_tools_scan_runner(runner.clone()),
+        None if provider_ui.is_some() => {
+            service.with_developer_tools_scan_runner(provider_ui.as_ref().unwrap().clone())
+        }
         None if smoke.is_some() => {
             service.with_developer_tools_scan_runner(smoke.as_ref().unwrap().clone())
         }
         None => service,
     });
-    let workspace_count = if smoke.is_some() { 0 } else { 12 };
+    let workspace_count = match case {
+        NativeCase::ProviderSmoke => 0,
+        NativeCase::ProviderUi => 1,
+        _ => 12,
+    };
     for number in 1..=workspace_count {
-        let root = directory
-            .path()
-            .join(format!("workspace-{number:02}"))
-            .join("long-location-for-native-layout-verification".repeat(3));
+        let root = if matches!(case, NativeCase::ProviderUi) {
+            directory.path().join("Sample workspace")
+        } else {
+            directory
+                .path()
+                .join(format!("workspace-{number:02}"))
+                .join("long-location-for-native-layout-verification".repeat(3))
+        };
         std::fs::create_dir_all(&root).map_err(transport)?;
         service
             .add_workspace(service.prepare_workspace(&root).map_err(transport)?, 100)
             .map_err(transport)?;
-        if number == 1 && matches!(case, NativeCase::ScanSmoke | NativeCase::ScanUi) {
+        if number == 1
+            && matches!(
+                case,
+                NativeCase::ScanSmoke | NativeCase::ScanUi | NativeCase::ProviderUi
+            )
+        {
             std::fs::create_dir(root.join("nested")).map_err(transport)?;
             std::fs::write(root.join("sentinel"), b"unchanged").map_err(transport)?;
             std::fs::write(root.join("nested/data"), b"abcde").map_err(transport)?;
@@ -229,6 +259,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         runner,
         provider_runner,
         smoke,
+        provider_ui,
         ui_runner,
         database_path,
         _directory: directory,
@@ -251,6 +282,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
                         | NativeCase::ScannerAcl
                         | NativeCase::ProviderAcl => acl::run(&fixture, case).await,
                         NativeCase::InheritedLayout => geometry::run(&fixture).await,
+                        NativeCase::ProviderUi => provider_ui::run(&fixture).await,
                         NativeCase::ProviderSmoke => provider_smoke::run(&fixture).await,
                         NativeCase::ScanSmoke => scan_smoke::run(&fixture).await,
                         NativeCase::ScanUi => scan_ui::run(&fixture).await,
