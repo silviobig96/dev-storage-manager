@@ -5,12 +5,15 @@ use std::path::Path;
 use crate::PlatformAdapter;
 
 #[cfg(target_os = "macos")]
+#[path = "macos/workspaces.rs"]
 mod workspaces;
 
 #[cfg(target_os = "macos")]
+#[path = "macos/scanner.rs"]
 mod scanner;
 
 #[cfg(target_os = "macos")]
+#[path = "macos/identity.rs"]
 mod identity;
 
 pub struct MacOsAdapter;
@@ -63,4 +66,33 @@ impl PlatformAdapter for MacOsAdapter {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[path = "macos/providers.rs"]
+mod providers;
+
+impl MacOsAdapter {
+    pub fn provider_discovery(&self) -> Box<dyn dev_storage_core::scanner::ProviderDiscovery> {
+        #[cfg(target_os = "macos")]
+        {
+            Box::new(providers::NativeProviders::default())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Box::new(crate::scanner::UnsupportedFilesystem)
+        }
+    }
+}
+
+/// Available only to Rust tests compiling this module, including the native acceptance target.
+#[cfg(all(test, target_os = "macos"))]
+pub fn fixture_provider_adapters(
+    home: std::path::PathBuf,
+) -> (
+    Box<dyn dev_storage_core::scanner::ProviderDiscovery>,
+    Box<dyn dev_storage_core::scanner::ScanFilesystem>,
+) {
+    let adapter = providers::NativeProviders::fixture(home);
+    (Box::new(adapter.clone()), Box::new(adapter))
 }

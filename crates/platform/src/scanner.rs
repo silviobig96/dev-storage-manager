@@ -18,3 +18,19 @@ impl ScanFilesystem for UnsupportedFilesystem {
         ))
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+impl dev_storage_core::scanner::ProviderDiscovery for UnsupportedFilesystem {
+    fn probe(
+        &self,
+        _: dev_storage_core::providers::ProviderRootId,
+        control: &dev_storage_core::scanner::ScanControl,
+        _: &mut dev_storage_core::scanner::DiscoveryBudget,
+    ) -> Result<dev_storage_core::scanner::ProviderProbe, dev_storage_core::scanner::StopReason>
+    {
+        control.checkpoint()?;
+        Ok(dev_storage_core::scanner::ProviderProbe::Unavailable(
+            dev_storage_core::scanner::ScanDiagnosticCode::UnsupportedFilesystem,
+        ))
+    }
+}

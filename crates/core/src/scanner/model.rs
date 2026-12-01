@@ -119,6 +119,15 @@ fn yarn_modern_name(name: &OsStr) -> bool {
     }
 }
 
+/// Raw names can be rejected before acquiring candidate metadata.
+pub fn provider_candidate_name(id: ProviderRootId, name: &OsStr) -> bool {
+    match id {
+        ProviderRootId::YarnClassicV6 => yarn_classic_name(name),
+        ProviderRootId::YarnModernGlobal => yarn_modern_name(name),
+        _ => true,
+    }
+}
+
 /// First-level admission is shared by sampled discovery and traversal.
 pub fn provider_entry_decision(
     id: ProviderRootId,
@@ -128,12 +137,12 @@ pub fn provider_entry_decision(
     use super::{CloudFact, EntryKind, ReadDecision, ReadSkipReason, ScanReadPolicy};
     match id {
         ProviderRootId::YarnClassicV6
-            if !yarn_classic_name(name) || facts.kind != EntryKind::Directory =>
+            if !provider_candidate_name(id, name) || facts.kind != EntryKind::Directory =>
         {
             return None
         }
         ProviderRootId::YarnModernGlobal
-            if !yarn_modern_name(name) || facts.kind != EntryKind::RegularFile =>
+            if !provider_candidate_name(id, name) || facts.kind != EntryKind::RegularFile =>
         {
             return None
         }
@@ -157,8 +166,9 @@ pub struct DiscoveryBudget {
     cursor_attempts: [u8; 5],
 }
 impl DiscoveryBudget {
+    const NATIVE_CALL_LIMIT: u16 = 192;
     pub fn charge_native_call(&mut self) -> Result<(), ScanDiagnosticCode> {
-        if self.native_calls == 192 {
+        if self.native_calls == Self::NATIVE_CALL_LIMIT {
             return Err(ScanDiagnosticCode::ProviderProbeLimit);
         }
         self.native_calls += 1;
@@ -174,6 +184,14 @@ impl DiscoveryBudget {
         }
         *used += 1;
         Ok(())
+    }
+    /// Charge both counters atomically before the first raw read of a sample attempt.
+    pub fn charge_sample_call(&mut self, root: ProviderRootId) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls == Self::NATIVE_CALL_LIMIT {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        self.charge_cursor_attempt(root)?;
+        self.charge_native_call()
     }
     pub fn cursor_attempts(&self) -> u64 {
         self.cursor_attempts
@@ -201,7 +219,28 @@ pub enum ScanIoError {
     Stopped(StopReason),
 }
 
+#[derive(Debug)]
+pub enum ProviderProbe {
+    Missing,
+    Unverified(ScanDiagnosticCode),
+    Unavailable(ScanDiagnosticCode),
+    Verified(ProviderRootProof),
+}
+
+pub trait ProviderDiscovery: Send + Sync {
+    fn probe(
+        &self,
+        root: ProviderRootId,
+        control: &super::ScanControl,
+        budget: &mut DiscoveryBudget,
+    ) -> Result<ProviderProbe, StopReason>;
+}
+
 pub trait ScanIoControl: Send + Sync {
+    /// Last checkpoint before a native acquisition, including a failed call.
+    fn before_native_call(&self) -> Result<(), ScanIoError> {
+        self.checkpoint().map_err(ScanIoError::Stopped)
+    }
     fn checkpoint(&self) -> Result<(), StopReason>;
 }
 
@@ -428,6 +467,7 @@ pub enum DiagnosticSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanDiagnosticCode {
+    ProviderEvidenceMissing,
     ProviderEntryExcluded,
     ProviderProbeLimit,
     ProviderSampleLimit,
@@ -461,6 +501,7 @@ pub enum ScanDiagnosticCode {
 impl ScanDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
+            Self::ProviderEvidenceMissing => "The required cache layout evidence was absent.",
             Self::ProviderEntryExcluded => "An entry is outside this cache layout.",
             Self::ProviderProbeLimit => "The provider metadata call limit was reached.",
             Self::ProviderSampleLimit => "The provider marker sample limit was reached.",
@@ -895,6 +936,23 @@ mod tests {
             assert_eq!(serde_json::to_string(&code).unwrap(), json);
             assert_eq!(serde_json::from_str::<ScanErrorCode>(json).unwrap(), code);
         }
+    }
+
+    #[test]
+    fn scan_provider_discovery_diagnostic_serialization_contains_only_fixed_copy() {
+        let diagnostic = ScanDiagnostic {
+            workspace_id: None,
+            code: ScanDiagnosticCode::ProviderEvidenceMissing,
+            severity: DiagnosticSeverity::Warning,
+            count: DecimalQuantity(1),
+        };
+        assert_eq!(
+            serde_json::to_value(diagnostic).unwrap(),
+            serde_json::json!({
+                "workspaceId": null, "code": "provider_evidence_missing", "severity": "warning",
+                "count": "1", "message": "The required cache layout evidence was absent."
+            })
+        );
     }
 
     // Catches malformed/reused token representations and numeric token coercion.

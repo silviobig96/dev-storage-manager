@@ -3,6 +3,8 @@ pub mod scanner;
 
 use dev_storage_core::workspaces::{AvailabilityObservation, ValidatedWorkspace, WorkspaceFailure};
 use dev_storage_core::Platform;
+#[cfg(all(test, target_os = "macos"))]
+pub use macos::fixture_provider_adapters;
 pub use macos::MacOsAdapter;
 use std::path::Path;
 
