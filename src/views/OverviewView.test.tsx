@@ -44,7 +44,10 @@ describe('Overview', () => {
     ).toBeVisible();
     expect(screen.getByText('Local-first')).toBeVisible();
     expect(screen.getByText('No automatic deletion')).toBeVisible();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(within(storage).queryByRole('button')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Quick developer tools scan' }),
+    ).toBeEnabled();
     expect(
       screen.queryByText(/\d+(\.\d+)?\s*[KMGTP]B/),
     ).not.toBeInTheDocument();

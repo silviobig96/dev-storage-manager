@@ -9,15 +9,21 @@ import { StatusIndicator } from '../components/ui/StatusIndicator';
 import './OverviewView.css';
 import type { ReactNode, Ref } from 'react';
 import type { WorkspaceScanController } from '../features/scans/useWorkspaceScan';
+import { Button } from '../components/ui/Button';
+import { DeveloperToolsSection } from '../features/scans/DeveloperToolsSection';
 import { ScanSummary } from '../features/scans/ScanSection';
 
 export function OverviewView({
   healthState,
   headingRef,
+  openWorkspaces,
+  configurationBusy = false,
   setup,
   scan,
 }: {
   healthState: HealthState;
+  openWorkspaces?: () => void;
+  configurationBusy?: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
   setup?: ReactNode;
   scan?: WorkspaceScanController;
@@ -31,22 +37,43 @@ export function OverviewView({
       />
       {setup}
       <Section title="Storage overview">
-        {scan && (scan.snapshot || scan.status !== 'ready') ? (
+        {scan &&
+        !scan.snapshot?.developerTools &&
+        (scan.snapshot ||
+          (scan.status !== 'ready' && scan.pendingStart?.scope !== 'tools')) ? (
           <>
             <ScanSummary scan={scan} />
-            {scan.status === 'unavailable' && (
+            {(scan.status === 'unavailable' ||
+              scan.snapshot?.workerActive ||
+              scan.pendingStart?.scope === 'workspaces') && (
               <p className="scan-caption">
-                Open Workspaces to reconnect and check scan status.
+                Open Workspaces to reconnect and check scan status.{' '}
+                {openWorkspaces && (
+                  <Button onClick={openWorkspaces}>
+                    Open workspace analysis
+                  </Button>
+                )}
               </p>
             )}
           </>
         ) : (
           <EmptyState
-            title="No storage analysis yet"
+            title={
+              scan?.snapshot?.developerTools
+                ? 'No current workspace measurement'
+                : 'No storage analysis yet'
+            }
             description="Start an explicit scan from Workspaces to measure configured folders."
           />
         )}
       </Section>
+      {scan && (
+        <DeveloperToolsSection
+          scan={scan}
+          configurationBusy={configurationBusy}
+          openWorkspaces={openWorkspaces}
+        />
+      )}
       <Section title="Safety posture">
         <DataList>
           <ListRow

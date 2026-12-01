@@ -15,6 +15,7 @@ import { getAppHealth, type AppHealth } from './lib/desktop';
 import {
   getWorkspaceScan,
   startWorkspaceScan,
+  startDeveloperToolsScan,
   cancelWorkspaceScan,
 } from './lib/scans';
 
@@ -22,6 +23,7 @@ vi.mock('./lib/scans', async (original) => ({
   ...(await original<typeof import('./lib/scans')>()),
   getWorkspaceScan: vi.fn(),
   startWorkspaceScan: vi.fn(),
+  startDeveloperToolsScan: vi.fn(),
   cancelWorkspaceScan: vi.fn(),
 }));
 
@@ -53,6 +55,56 @@ function deferred<T>() {
 }
 
 describe('App', () => {
+  it('starts tools with no workspaces, routes cancellation and returns focus', async () => {
+    render(<App />);
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(startDeveloperToolsScan).not.toHaveBeenCalled();
+    vi.mocked(startDeveloperToolsScan).mockImplementationOnce((request) =>
+      Promise.resolve(
+        scanSnapshot({
+          requestId: request.requestId,
+          workspaces: [],
+          developerTools: { variants: [] },
+          workerActive: true,
+          state: 'running',
+        }),
+      ),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Quick developer tools scan' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Workspaces' }));
+    expect(
+      screen.getByRole('button', { name: 'Add workspace' }),
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Quick scan' })).toBeDisabled();
+    expect(screen.queryByText('1 GiB')).toBeNull();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Open Developer tools in Overview' }),
+    );
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Overview' }),
+    ).toHaveFocus();
+    vi.mocked(cancelWorkspaceScan).mockResolvedValueOnce(
+      scanSnapshot({
+        requestId: vi.mocked(startDeveloperToolsScan).mock.calls[0]![0]
+          .requestId,
+        workspaces: [],
+        developerTools: { variants: [] },
+        revision: '2',
+        state: 'cancelled',
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Cancel developer tools scan' }),
+    );
+    expect(cancelWorkspaceScan).toHaveBeenCalledWith('s:p1-t1-g1:1');
+    expect(
+      screen.getByRole('button', { name: 'Quick developer tools scan' }),
+    ).toHaveFocus();
+    expect(screen.getByText(/Developer tools scan cancelled/)).toBeVisible();
+  });
   it('freezes empty setup on unknown scan state while health and navigation remain usable', async () => {
     vi.mocked(listWorkspaces).mockResolvedValue({
       setupState: 'undecided',
@@ -223,6 +275,7 @@ describe('App', () => {
       .mockReset()
       .mockResolvedValue({ epoch: 'p1-t1-g0', session: null });
     vi.mocked(startWorkspaceScan).mockReset();
+    vi.mocked(startDeveloperToolsScan).mockReset();
     vi.mocked(cancelWorkspaceScan).mockReset();
     vi.mocked(getAppHealth).mockReset().mockResolvedValue(health);
     vi.mocked(listWorkspaces).mockReset().mockResolvedValue({
@@ -268,7 +321,17 @@ describe('App', () => {
       screen.getByText('Overview', { selector: '.sidebar-item span' })
         .parentElement,
     ).toHaveAttribute('aria-current', 'page');
-    expect(screen.getAllByRole('button')).toHaveLength(2);
+    expect(
+      within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole(
+        'button',
+      ),
+    ).toHaveLength(2);
+    expect(
+      within(
+        screen.getByRole('region', { name: 'Developer tools' }),
+      ).getAllByRole('button'),
+    ).toHaveLength(2);
+    expect(screen.getAllByRole('button')).toHaveLength(4);
     expect(
       screen.queryByText(/\d+(\.\d+)?\s*[KMGTP]B/),
     ).not.toBeInTheDocument();

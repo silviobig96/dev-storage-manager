@@ -4,6 +4,8 @@ import {
   getWorkspaceScan,
   ScanCommandError,
   startWorkspaceScan,
+  startDeveloperToolsScan,
+  type DeveloperToolsScanRequest,
   toScanCommandError,
   type ScanMode,
   type ScanRequest,
@@ -15,14 +17,22 @@ export interface WorkspaceScanController {
   snapshot: ScanSnapshot | null;
   error: ScanCommandError | null;
   /** Read-only intent for an explicit same-payload Start; UUID stays controller-owned. */
-  pendingStart: {
-    readonly workspaceIds: readonly string[];
-    readonly mode: ScanMode;
-  } | null;
+  pendingStart: StartIntent | null;
   start(ids: string[], mode: ScanMode): Promise<void>;
+  startDeveloperTools(mode: ScanMode): Promise<void>;
   cancel(): Promise<void>;
   reconnect(): Promise<void>;
 }
+type StartIntent =
+  | {
+      readonly scope: 'workspaces';
+      readonly workspaceIds: readonly string[];
+      readonly mode: ScanMode;
+    }
+  | { readonly scope: 'tools'; readonly mode: ScanMode };
+type Pending =
+  | { scope: 'tools'; request: DeveloperToolsScanRequest }
+  | { scope: 'workspaces'; request: ScanRequest };
 type ScanViewState = Pick<
   WorkspaceScanController,
   'status' | 'snapshot' | 'error' | 'pendingStart'
@@ -42,7 +52,7 @@ class ScanController {
   private version = 0;
   private epoch: string | null = null;
   private retiredEpochs = new Set<string>();
-  private pending: ScanRequest | null = null;
+  private pending: Pending | null = null;
   private mutation = false;
   private query: Promise<void> | null = null;
   private queuedRecovery = false;
@@ -59,12 +69,18 @@ class ScanController {
     this.state = {
       ...this.state,
       ...patch,
-      pendingStart: this.pending
-        ? Object.freeze({
-            workspaceIds: Object.freeze([...this.pending.workspaceIds]),
-            mode: this.pending.mode,
-          })
-        : null,
+      pendingStart:
+        this.pending?.scope === 'workspaces'
+          ? {
+              scope: 'workspaces',
+              workspaceIds: Object.freeze([
+                ...this.pending.request.workspaceIds,
+              ]),
+              mode: this.pending.request.mode,
+            }
+          : this.pending
+            ? { scope: 'tools', mode: this.pending.request.mode }
+            : null,
     };
     this.listeners.forEach((listener) => listener());
   }
@@ -122,6 +138,7 @@ class ScanController {
         !next ||
         next.sessionId !== previous.sessionId ||
         next.requestId !== previous.requestId ||
+        !!next.developerTools !== !!previous.developerTools ||
         BigInt(next.revision) < BigInt(previous.revision)
       )
         return false;
@@ -129,15 +146,20 @@ class ScanController {
     if (this.epoch && this.epoch !== status.epoch)
       this.retiredEpochs.add(this.epoch);
     this.epoch = status.epoch;
-    if (this.pending && next?.requestId === this.pending.requestId)
+    if (
+      this.pending &&
+      next?.requestId === this.pending.request.requestId &&
+      !!next.developerTools === (this.pending.scope === 'tools')
+    )
       this.pending = null;
     // A read with no matching request cannot prove a lost start was rejected.
     this.publish({
       snapshot: next,
-      status: this.pending ? 'unavailable' : 'ready',
-      error: this.pending
-        ? new ScanCommandError('application_unavailable', 'transport')
-        : null,
+      status: this.pending && !next?.workerActive ? 'unavailable' : 'ready',
+      error:
+        this.pending && !next?.workerActive
+          ? new ScanCommandError('application_unavailable', 'transport')
+          : null,
     });
     return true;
   }
@@ -199,13 +221,23 @@ class ScanController {
       document.removeEventListener('visibilitychange', this.visibilityChanged);
     };
   };
-  start = async (ids: string[], mode: ScanMode): Promise<void> => {
+  start = (ids: string[], mode: ScanMode) =>
+    this.begin({ scope: 'workspaces', workspaceIds: ids, mode });
+  startDeveloperTools = (mode: ScanMode) =>
+    this.begin({ scope: 'tools', mode });
+  private begin = async (intent: StartIntent): Promise<void> => {
     if (!this.active || this.mutation) return;
     if (this.pending) {
       if (
-        this.pending.mode !== mode ||
-        this.pending.workspaceIds.length !== ids.length ||
-        this.pending.workspaceIds.some((id, index) => id !== ids[index])
+        this.pending.scope !== intent.scope ||
+        this.pending.request.mode !== intent.mode ||
+        (this.pending.scope === 'workspaces' &&
+          intent.scope === 'workspaces' &&
+          (this.pending.request.workspaceIds.length !==
+            intent.workspaceIds.length ||
+            this.pending.request.workspaceIds.some(
+              (id, index) => id !== intent.workspaceIds[index],
+            )))
       ) {
         this.publish({ error: new ScanCommandError('request_conflict') });
         return;
@@ -220,18 +252,31 @@ class ScanController {
     this.mutation = true;
     const generation = this.generation;
     const version = ++this.version;
-    this.publish({ status: 'reconciling', error: null });
     try {
-      this.pending ??= {
-        requestId: crypto.randomUUID(),
-        expectedEpoch: this.epoch!,
-        workspaceIds: [...ids],
-        mode,
-      };
-      const snapshot = await startWorkspaceScan(this.pending);
+      if (!this.pending) {
+        const request = {
+          requestId: crypto.randomUUID(),
+          expectedEpoch: this.epoch!,
+          mode: intent.mode,
+        };
+        this.pending =
+          intent.scope === 'tools'
+            ? { scope: 'tools', request }
+            : {
+                scope: 'workspaces',
+                request: { ...request, workspaceIds: [...intent.workspaceIds] },
+              };
+      }
+      const pending = this.pending;
+      this.publish({ status: 'reconciling', error: null });
+      const snapshot =
+        pending.scope === 'tools'
+          ? await startDeveloperToolsScan(pending.request)
+          : await startWorkspaceScan(pending.request);
       if (this.current(generation, version)) {
         if (
-          snapshot.requestId !== this.pending.requestId ||
+          snapshot.requestId !== pending.request.requestId ||
+          !!snapshot.developerTools !== (pending.scope === 'tools') ||
           !this.accept({ epoch: snapshot.epoch, session: snapshot })
         )
           throw new ScanCommandError('application_unavailable', 'transport');
@@ -294,6 +339,7 @@ export function useWorkspaceScan(): WorkspaceScanController {
   return {
     ...state,
     start: controller.start,
+    startDeveloperTools: controller.startDeveloperTools,
     cancel: controller.cancel,
     reconnect: controller.reconnect,
   };

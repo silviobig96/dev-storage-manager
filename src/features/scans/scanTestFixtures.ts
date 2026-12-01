@@ -75,6 +75,7 @@ export function scanController(
     error: null,
     pendingStart: null,
     start: vi.fn().mockResolvedValue(undefined),
+    startDeveloperTools: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
     reconnect: vi.fn().mockResolvedValue(undefined),
     ...overrides,

@@ -75,7 +75,7 @@ describe('explicit workspace scan presentation', () => {
     const scan = scanController({
       status: 'unavailable',
       error: new ScanCommandError('application_unavailable', 'transport'),
-      pendingStart: { workspaceIds: ['9'], mode: 'deep' },
+      pendingStart: { scope: 'workspaces', workspaceIds: ['9'], mode: 'deep' },
     });
     render(
       <ScanSection scan={scan} enabledIds={['1']} configurationBusy={false} />,
@@ -373,4 +373,17 @@ describe('explicit workspace scan presentation', () => {
       ).not.toBeInTheDocument();
     },
   );
+});
+
+it('labels retained workspace measurements as previous while another workspace request is unconfirmed', () => {
+  const scan = scanController({
+    status: 'ready',
+    pendingStart: { scope: 'workspaces', workspaceIds: ['2'], mode: 'quick' },
+    snapshot: scanSnapshot({ workerActive: true, state: 'running' }),
+  });
+  render(
+    <ScanSection scan={scan} enabledIds={['2']} configurationBusy={false} />,
+  );
+  expect(screen.getByText(/Previous workspace measurements/i)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Cancel scan' })).toBeEnabled();
 });

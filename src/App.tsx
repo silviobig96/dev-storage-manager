@@ -104,6 +104,8 @@ function App() {
       {currentView === 'overview' ? (
         <OverviewView
           healthState={healthState}
+          openWorkspaces={() => navigate('workspaces')}
+          configurationBusy={workspaces.adding || workspaces.busyIds.size > 0}
           headingRef={headingRef}
           scan={scan}
           setup={
@@ -122,7 +124,7 @@ function App() {
                 }}
                 blockedReason={
                   scanBlocksWrites
-                    ? 'Workspace changes are paused until scan status is confirmed and the scan worker has stopped. Check scan status in Workspaces.'
+                    ? 'Workspace changes are paused until scan status is confirmed and the scan worker has stopped. Check the active scan in its section.'
                     : undefined
                 }
                 focusGeneration={navigationGeneration}
@@ -144,6 +146,7 @@ function App() {
       ) : (
         <WorkspacesView
           workspaces={workspaces}
+          openTools={() => navigate('overview')}
           scan={scan}
           headingRef={headingRef}
           initialFeedback={announcement}

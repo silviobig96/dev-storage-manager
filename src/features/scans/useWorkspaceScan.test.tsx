@@ -282,6 +282,7 @@ it('retains the exact lost request for an explicit replay and blocks a different
     await result.current.start(['7'], 'quick');
   });
   expect(result.current.pendingStart).toEqual({
+    scope: 'workspaces',
     workspaceIds: ['7'],
     mode: 'quick',
   });
@@ -526,4 +527,73 @@ it('defers show recovery until a pending cancel and older status query settle', 
     'cancel_workspace_scan',
     'get_workspace_scan',
   ]);
+});
+
+it('recovers a live workspace worker without substituting a lost tools request', async () => {
+  const { result } = renderHook(() => useWorkspaceScan());
+  await flush();
+  ipc.mockRejectedValueOnce('lost');
+  await act(() => result.current.startDeveloperTools('deep'));
+  const payload = {
+    request: { requestId, expectedEpoch: 'p1-t1-g0', mode: 'deep' },
+  };
+  expect(ipc.mock.calls[1]).toEqual(['start_developer_tools_scan', payload]);
+  const other = { ...snapshot, requestId: 'workspace-request' };
+  ipc.mockResolvedValue({ epoch, session: other });
+  await act(() => result.current.reconnect());
+  expect(result.current.pendingStart).toEqual({ scope: 'tools', mode: 'deep' });
+  await act(() => result.current.start(['1'], 'deep'));
+  expect(ipc.mock.calls).toHaveLength(3);
+  await advance(249);
+  expect(ipc.mock.calls).toHaveLength(3);
+  await advance(1);
+  expect(ipc.mock.calls[3]).toEqual(['get_workspace_scan']);
+  ipc.mockResolvedValueOnce({
+    ...other,
+    state: 'cancelled',
+    workerActive: false,
+  });
+  await act(() => result.current.cancel());
+  expect(ipc.mock.calls[4]).toEqual([
+    'cancel_workspace_scan',
+    { sessionId: other.sessionId },
+  ]);
+  const tools = {
+    ...snapshot,
+    epoch: 'p1-t1-g2',
+    mode: 'deep',
+    developerTools: { variants: [] },
+  };
+  ipc.mockResolvedValueOnce(tools);
+  await act(() => result.current.startDeveloperTools('deep'));
+  expect(ipc.mock.calls[5]).toEqual(['start_developer_tools_scan', payload]);
+  expect(result.current.pendingStart).toBeNull();
+  await advance(250);
+  expect(result.current.snapshot).toEqual(tools);
+});
+
+it('keeps a workspace intent when a tools recovery returns the same UUID with another scope', async () => {
+  const { result } = renderHook(() => useWorkspaceScan());
+  await flush();
+  ipc.mockRejectedValueOnce('lost');
+  await act(() => result.current.start(['7'], 'quick'));
+  const tools = {
+    ...snapshot,
+    workerActive: false,
+    developerTools: { variants: [] },
+  };
+  ipc.mockResolvedValueOnce({ epoch, session: tools });
+  await act(() => result.current.reconnect());
+  expect(result.current.pendingStart).toEqual({
+    scope: 'workspaces',
+    workspaceIds: ['7'],
+    mode: 'quick',
+  });
+  expect(result.current.snapshot).toEqual(tools);
+  await act(() => result.current.startDeveloperTools('quick'));
+  expect(ipc).toHaveBeenCalledTimes(3);
+  ipc.mockRejectedValueOnce({ code: 'request_conflict' });
+  await act(() => result.current.start(['7'], 'quick'));
+  expect(ipc.mock.calls[3]).toEqual(ipc.mock.calls[1]);
+  expect(result.current.pendingStart).toBeNull();
 });
