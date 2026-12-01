@@ -441,3 +441,29 @@ it('keeps partial version contributions while unavailable and unattempted rows h
     expect(row.getByText('Protected')).toBeVisible();
   }
 });
+
+it('directs a pending Node request to the recovered active workspace scan', () => {
+  render(
+    <OverviewView
+      healthState={{ status: 'loading' }}
+      openWorkspaces={() => {}}
+      scan={scanController({
+        pendingStart: { scope: 'tools', mode: 'deep', group: 'node_runtimes' },
+        snapshot: scanSnapshot({ workerActive: true, state: 'running' }),
+      })}
+    />,
+  );
+  const tools = within(screen.getByRole('region', { name: 'Developer tools' }));
+  expect(tools.getByRole('status')).toHaveTextContent(
+    /workspace scan is active.*open workspaces/i,
+  );
+  expect(tools.getByRole('status')).not.toHaveTextContent(/reconnect|retry/i);
+  expect(
+    tools.getByText(/original Node Runtimes request is still unconfirmed/i),
+  ).toBeVisible();
+  expect(tools.getByRole('button', { name: 'Open Workspaces' })).toBeEnabled();
+  expect(
+    tools.getByRole('button', { name: 'Deep Node Runtimes scan' }),
+  ).toBeDisabled();
+  expect(tools.queryByRole('button', { name: /reconnect/i })).toBeNull();
+});

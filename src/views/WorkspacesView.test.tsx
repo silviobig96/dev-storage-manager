@@ -914,3 +914,22 @@ describe('Workspaces view', () => {
     ).not.toBeInTheDocument();
   });
 });
+
+it('identifies the pending Node request without attributing an older cache group to it', async () => {
+  render(
+    <Harness
+      scan={scanController({
+        status: 'unavailable',
+        pendingStart: { scope: 'tools', group: 'node_runtimes', mode: 'quick' },
+        snapshot: scanSnapshot({
+          workspaces: [],
+          developerTools: { variants: [] },
+        }),
+      })}
+    />,
+  );
+  expect(
+    await screen.findByText('Check the Node Runtimes request in Overview.'),
+  ).toBeVisible();
+  expect(screen.queryByText('Scan group · JavaScript Caches')).toBeNull();
+});

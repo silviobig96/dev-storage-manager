@@ -309,9 +309,10 @@ export function WorkspacesView({
           <p role="status" aria-live="polite" aria-atomic="true">
             {toolsStatus(scan)}
           </p>
-          {toolsGroup === 'javascript_caches' && (
-            <p>Scan group · JavaScript Caches</p>
-          )}
+          {toolsGroup === 'javascript_caches' &&
+            (!pendingTools || scan.snapshot?.workerActive) && (
+              <p>Scan group · JavaScript Caches</p>
+            )}
           {openTools && (
             <Button onClick={openTools}>
               Open Developer tools in Overview

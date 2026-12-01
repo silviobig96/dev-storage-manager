@@ -157,7 +157,12 @@ export function DeveloperToolsSection({
       ? pending.mode === mode && pending.group === group
       : !otherPending && scan.status === 'ready');
   function statusMessage() {
-    if (pending && !(live && retainedGroup)) {
+    if (pending && live && !retainedGroup) {
+      return scan.status === 'ready'
+        ? 'A workspace scan is active. Open Workspaces to check progress or cancel it.'
+        : 'The last known worker was scanning workspaces. Open Workspaces to check its status.';
+    }
+    if (pending && !live) {
       const label = groupLabels[pending.group];
       if (scan.status === 'reconciling')
         return 'Checking ' + label + ' request…';
@@ -272,7 +277,7 @@ export function DeveloperToolsSection({
         >
           {statusMessage()}
         </div>
-        {live && retainedGroup && pending && (
+        {live && pending && (
           <p>
             The original {groupLabels[pending.group]} request is still
             unconfirmed.
