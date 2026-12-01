@@ -9,7 +9,7 @@ use tauri::{
     LogicalPosition, LogicalSize, WebviewBuilder, WebviewUrl, WebviewWindowBuilder, WindowBuilder,
 };
 
-const COMMANDS: [&str; 11] = [
+const COMMANDS: [&str; 12] = [
     "get_app_health",
     "list_workspaces",
     "select_and_add_workspace",
@@ -21,16 +21,19 @@ const COMMANDS: [&str; 11] = [
     "get_workspace_scan",
     "get_workspace_scan_session",
     "cancel_workspace_scan",
+    "start_developer_tools_scan",
 ];
 
 // Regression caught: broadening a capability to a child/window/remote caller,
 // or removing the actual-parent guard, would reach a service/picker or mutate DB.
-pub(super) async fn run(fixture: &Fixture, scanner: bool) -> QaResult<Value> {
-    let commands = if scanner {
-        &COMMANDS[..]
-    } else {
-        &COMMANDS[..7]
+pub(super) async fn run(fixture: &Fixture, case: NativeCase) -> QaResult<Value> {
+    let (name, commands) = match case {
+        NativeCase::InheritedAcl => ("inherited-acl", &COMMANDS[..7]),
+        NativeCase::ScannerAcl => ("scanner-acl", &COMMANDS[..11]),
+        NativeCase::ProviderAcl => ("provider-acl", &COMMANDS[..]),
+        _ => unreachable!("ACL case required"),
     };
+    let scanner = fixture.runner.is_some();
     let main = fixture.main()?;
     ready(&main).await?;
     for command in ["get_app_health", "list_workspaces"] {
@@ -80,6 +83,9 @@ pub(super) async fn run(fixture: &Fixture, scanner: bool) -> QaResult<Value> {
     )?;
     if scanner {
         super::scanner::positive(fixture, &main).await?;
+    }
+    if fixture.provider_runner.is_some() {
+        super::scanner::provider_positive(fixture, &main).await?;
     }
     // Invalid transport and a never-settled promise must fail, never look denied.
     require(
@@ -186,10 +192,10 @@ pub(super) async fn run(fixture: &Fixture, scanner: bool) -> QaResult<Value> {
         picker_status = json!("cancelled");
     }
     Ok(
-        json!({"case":if scanner {"scanner-acl"} else {"inherited-acl"}, "engine":"actual Wry", "allowedHealthAndList":2, "fixtureMutations":5,
+        json!({"case":name, "engine":"actual Wry", "allowedHealthAndList":2, "fixtureMutations":5,
         "commands":commands,"deniedBeforeHandler":{"child":commands.len(),"otherWindow":commands.len(),"externalMain":commands.len()}, "wrongParentGuard":commands.len(),
         "missingBridgeIsFailure":true,"unsettledPromiseIsFailure":true,"unchangedFixtureDatabase":true,
-        "nativePickerPositive":picker_status,"syntheticRunnerPositiveCalls":if scanner {1} else {0},"unauthorizedRunnerCalls":0,
+        "nativePickerPositive":picker_status,"syntheticRunnerPositiveCalls":if scanner {1} else {0},"unauthorizedRunnerCalls":0, "providerRunnerPositiveCalls":usize::from(fixture.provider_runner.is_some()),
         "scanner":if scanner {"counted synthetic only; no metadata traversal"} else {"not wired"}}),
     )
 }
@@ -209,6 +215,13 @@ async fn denied(
             .as_ref()
             .map_or(0, |r| r.calls.load(Ordering::SeqCst))
     };
+    let provider_calls = || {
+        fixture
+            .provider_runner
+            .as_ref()
+            .map_or(0, |r| r.0.load(Ordering::SeqCst))
+    };
+    let before_provider = provider_calls();
     let before_runner = runner_calls();
     let key = format!("{case}:{}:{}", caller.window().label(), caller.label());
     let initial = fixture.count(&key);
@@ -218,15 +231,19 @@ async fn denied(
             .as_ref()
             .map(|s| json!(s.session_id))
             .unwrap_or(json!("s:p1-t1-g0:1"));
-        let response = invoke(
-            caller,
-            command,
+        let args = if *command == "start_developer_tools_scan" {
+            json!({"request":{"requestId":"11234567-89ab-cdef-0123-456789abcdef","expectedEpoch":before_scan.epoch,"mode":"quick"}})
+        } else {
             json!({"id":"1","enabled":false,
             "sessionId":session,"request":{"requestId":"11234567-89ab-cdef-0123-456789abcdef",
-            "expectedEpoch":before_scan.epoch,"workspaceIds":["1"],"mode":"quick"}}),
-            case,
-        )
-        .await?;
+            "expectedEpoch":before_scan.epoch,"workspaceIds":["1"],"mode":"quick"}})
+        };
+        let handler_before = fixture.count(&key);
+        let response = invoke(caller, command, args, case).await?;
+        require(
+            fixture.count(&key) - handler_before == usize::from(guard),
+            format!("{case} {command} handler entry count"),
+        )?;
         require(
             response["status"] == "rejected",
             format!("{case} {command} did not reject: {response}"),
@@ -250,10 +267,11 @@ async fn denied(
         )?;
         require(
             fixture.service.current_scan().map_err(transport)? == before_scan
-                && runner_calls() == before_runner,
+                && runner_calls() == before_runner
+                && provider_calls() == before_provider,
             format!("{case} {command} reached scanner"),
         )?;
-        eprintln!("PASS caller={case} command={command} rejection={} handler_entries={} runner_delta=0 database=identical scan=identical",
+        eprintln!("PASS caller={case} command={command} rejection={} handler_entries={} runner_delta=0 provider_runner_delta=0 database=identical scan=identical",
             if guard {"actual_parent_guard"} else {"acl_not_allowed"},fixture.count(&key)-initial);
     }
     require(
@@ -261,7 +279,7 @@ async fn denied(
         format!("{case}: unexpected handler entries"),
     )?;
     eprintln!(
-        "PASS caller={case} commands={} handler_entries={} runner_delta=0 database=identical scan=identical",
+        "PASS caller={case} commands={} handler_entries={} runner_delta=0 provider_runner_delta=0 database=identical scan=identical",
         commands.len(),
         fixture.count(&key) - initial
     );

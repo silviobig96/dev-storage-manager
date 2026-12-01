@@ -25,6 +25,7 @@ pub enum NativeCase {
     InheritedAcl,
     InheritedLayout,
     ScannerAcl,
+    ProviderAcl,
     ScanSmoke,
     ScanUi,
 }
@@ -56,6 +57,7 @@ struct Fixture {
     service: Arc<ApplicationService<MacOsAdapter>>,
     entries: Arc<Mutex<BTreeMap<String, usize>>>,
     runner: Option<Arc<scanner::CountedRunner>>,
+    provider_runner: Option<Arc<crate::scans::tests::CountedProviderRunner>>,
     ui_runner: Option<Arc<scan_ui::UiRunner>>,
     database_path: PathBuf,
     _directory: tempfile::TempDir,
@@ -93,11 +95,12 @@ pub fn main() {
         Some("inherited-acl") => NativeCase::InheritedAcl,
         Some("inherited-layout") => NativeCase::InheritedLayout,
         Some("scanner-acl") => NativeCase::ScannerAcl,
+        Some("provider-acl") => NativeCase::ProviderAcl,
         Some("scan-smoke") => NativeCase::ScanSmoke,
         Some("scan-ui") => NativeCase::ScanUi,
         _ => {
             eprintln!(
-                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|scan-smoke|scan-ui"
+                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scan-smoke|scan-ui"
             );
             std::process::exit(2);
         }
@@ -118,14 +121,16 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         .map_err(transport)?;
     let database_path = directory.path().join("fixture.sqlite");
     let database = Database::open(&database_path).map_err(transport)?;
-    let runner =
-        matches!(case, NativeCase::ScannerAcl).then(|| Arc::new(scanner::CountedRunner::default()));
+    let runner = matches!(case, NativeCase::ScannerAcl | NativeCase::ProviderAcl)
+        .then(|| Arc::new(scanner::CountedRunner::default()));
+    let provider_runner = matches!(case, NativeCase::ProviderAcl)
+        .then(|| Arc::new(crate::scans::tests::CountedProviderRunner::default()));
     let ui_runner = matches!(case, NativeCase::ScanUi).then(|| {
         Arc::new(scan_ui::UiRunner::new(
             std::env::args().any(|arg| arg == "--interactive-acceptance"),
         ))
     });
-    let service = Arc::new(match &runner {
+    let service = match &runner {
         Some(runner) => {
             ApplicationService::new_with_scan_runner(MacOsAdapter, database, runner.clone())
         }
@@ -138,6 +143,10 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
             crate::native_runtime::application_service(database)
         }
         None => ApplicationService::new(MacOsAdapter, database),
+    };
+    let service = Arc::new(match &provider_runner {
+        Some(runner) => service.with_developer_tools_scan_runner(runner.clone()),
+        None => service,
     });
     for number in 1..=12 {
         let root = directory
@@ -203,6 +212,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         service,
         entries,
         runner,
+        provider_runner,
         ui_runner,
         database_path,
         _directory: directory,
@@ -221,8 +231,9 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
                 let collected = collected.clone();
                 tauri::async_runtime::spawn(async move {
                     let outcome = match case {
-                        NativeCase::InheritedAcl => acl::run(&fixture, false).await,
-                        NativeCase::ScannerAcl => acl::run(&fixture, true).await,
+                        NativeCase::InheritedAcl
+                        | NativeCase::ScannerAcl
+                        | NativeCase::ProviderAcl => acl::run(&fixture, case).await,
                         NativeCase::InheritedLayout => geometry::run(&fixture).await,
                         NativeCase::ScanSmoke => scan_smoke::run(&fixture).await,
                         NativeCase::ScanUi => scan_ui::run(&fixture).await,

@@ -14,6 +14,7 @@
     "allow-check-workspace",
     "allow-skip-workspace-setup",
     "allow-start-workspace-scan",
+    "allow-start-developer-tools-scan",
     "allow-get-workspace-scan",
     "allow-get-workspace-scan-session",
     "allow-cancel-workspace-scan"

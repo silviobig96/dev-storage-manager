@@ -196,6 +196,72 @@ pub(super) async fn positive(fixture: &Fixture, main: &Webview) -> QaResult<()> 
     Ok(())
 }
 
+pub(super) async fn provider_positive(fixture: &Fixture, main: &Webview) -> QaResult<()> {
+    let runner = fixture
+        .provider_runner
+        .as_ref()
+        .expect("provider case runner");
+    let before = fixture.snapshot()?;
+    let initial = invoke(main, "get_workspace_scan", json!({}), "provider-positive").await?;
+    require(
+        initial["status"] == "resolved",
+        "shared status before provider start",
+    )?;
+    let args = json!({"request":{"requestId":"21234567-89ab-cdef-0123-456789abcdef",
+        "expectedEpoch":initial["value"]["epoch"], "mode":"quick"}});
+    let start = invoke(
+        main,
+        "start_developer_tools_scan",
+        args,
+        "provider-positive",
+    )
+    .await?;
+    require(
+        start["status"] == "resolved"
+            && start["value"]["sessionId"].is_string()
+            && start["value"]["workspaces"] == json!([])
+            && start["value"]["developerTools"]["variants"]
+                .as_array()
+                .map(Vec::len)
+                == Some(5),
+        format!("authorized provider start: {start}"),
+    )?;
+    tokio::time::timeout(DEADLINE, async {
+        while fixture
+            .service
+            .current_scan()
+            .map_err(transport)?
+            .session
+            .is_some_and(|s| s.worker_active)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| QaFailure::Timeout("provider fixture completion"))??;
+    let terminal = invoke(
+        main,
+        "get_workspace_scan_session",
+        json!({"sessionId": start["value"]["sessionId"]}),
+        "provider-positive",
+    )
+    .await?;
+    require(
+        terminal["status"] == "resolved"
+            && terminal["value"]["state"] == "completed"
+            && terminal["value"]["developerTools"]["variants"]
+                .as_array()
+                .is_some_and(|v| v.len() == 5 && v.iter().all(|row| row["outcome"] == "missing"))
+            && runner.0.load(Ordering::SeqCst) == 1
+            && fixture.count("provider-positive:main:main") == 3
+            && fixture.snapshot()? == before,
+        format!("terminal provider fixture receipt: {terminal}"),
+    )?;
+    eprintln!("PASS provider-positive fixed_variants=5 synthetic_provider_runner_calls=1 database=identical");
+    Ok(())
+}
+
 pub(super) async fn picker_positive(fixture: &Fixture, main: &Webview) -> QaResult<()> {
     let before = fixture.snapshot()?;
     eprintln!(

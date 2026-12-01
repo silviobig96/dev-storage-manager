@@ -1,6 +1,7 @@
 use dev_storage_application::ApplicationService;
 use dev_storage_core::scanner::{
-    ScanErrorCode, ScanFailure, ScanRequest, ScanSessionId, ScanSnapshot, ScanStatus,
+    DeveloperToolsScanRequest, ScanErrorCode, ScanFailure, ScanRequest, ScanSessionId,
+    ScanSnapshot, ScanStatus,
 };
 use dev_storage_platform::MacOsAdapter;
 use std::sync::Arc;
@@ -18,6 +19,37 @@ async fn scan_job<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|_| unavailable())?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeveloperToolsEnvelope {
+    request: DeveloperToolsScanRequest,
+}
+
+#[tauri::command]
+pub async fn start_developer_tools_scan<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Arc<ApplicationService<MacOsAdapter>>>,
+    invocation: tauri::ipc::Request<'_>,
+) -> Result<ScanSnapshot, ScanFailure> {
+    use serde::Deserialize;
+    crate::workspaces::ensure_main(&webview).map_err(|_| unavailable())?;
+    let invalid = ScanFailure {
+        code: ScanErrorCode::InvalidRequest,
+    };
+    let tauri::ipc::InvokeBody::Json(body) = invocation.body() else {
+        return Err(invalid);
+    };
+    if !body
+        .get("request")
+        .is_some_and(|request| request.is_object())
+    {
+        return Err(invalid);
+    }
+    let envelope = DeveloperToolsEnvelope::deserialize(body).map_err(|_| invalid)?;
+    let service = state.inner().clone();
+    scan_job(move || service.start_developer_tools_scan(envelope.request)).await
 }
 
 #[tauri::command]
@@ -64,7 +96,7 @@ pub async fn cancel_workspace_scan<R: Runtime>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::workspaces::tests::invoke;
     use dev_storage_application::{ApplicationService, ScanRunner};
     use dev_storage_core::{scanner::*, workspaces::*};
@@ -76,6 +108,208 @@ mod tests {
         mpsc, Arc, Mutex,
     };
     use std::time::Duration;
+
+    /// Test-only fixed catalog with no platform adapter or filesystem access.
+    #[derive(Default)]
+    pub(crate) struct CountedProviderRunner(pub(crate) AtomicUsize);
+
+    impl dev_storage_application::DeveloperToolsScanRunner for CountedProviderRunner {
+        fn run(
+            &self,
+            _: ScanMode,
+            _: &ScanControl,
+            _: &mut dyn FnMut(ScanProgress, DeveloperToolsResult),
+        ) -> (ScanReport, DeveloperToolsResult) {
+            use dev_storage_core::providers::*;
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut rows = DeveloperToolsResult::pending();
+            for spec in catalog() {
+                rows.update(validate_provider_observation(&ProviderObservation {
+                    root_id: spec.root_id,
+                    outcome: ProviderOutcome::Missing,
+                    evidence: None,
+                    metrics: None,
+                    coverage: Coverage::Unavailable,
+                    proposed_protection: SafetyLevel::Protected,
+                    covered_by_root_ids: vec![],
+                }));
+            }
+            let progress = ScanProgress {
+                workspaces: vec![], coverage: Coverage::Unavailable, diagnostics: vec![],
+                entry_attempts: DecimalQuantity(0),
+                metrics: serde_json::from_value(json!({
+                    "observedLogicalBytes":"0", "observedAllocatedBytes":null,
+                    "uniqueFiles":"0", "uniqueDirectories":"0", "referencesDeduplicated":"0",
+                    "allocationMeasuredFiles":"0", "allocationUnknownFiles":"0", "policyExcludedEntries":"0",
+                    "unmeasuredEntriesLowerBound":"0", "unmeasuredBytes":null,
+                    "logicalCoverage":"unavailable", "allocatedCoverage":"unavailable"
+                })).unwrap(),
+            };
+            (
+                ScanReport {
+                    progress,
+                    state: ScanState::Completed,
+                    failure: None,
+                    stop_reason: None,
+                },
+                rows,
+            )
+        }
+    }
+
+    fn provider_fixture() -> (
+        Arc<CountedProviderRunner>,
+        Arc<ApplicationService<MacOsAdapter>>,
+    ) {
+        let runner = Arc::new(CountedProviderRunner::default());
+        let service = ApplicationService::new(MacOsAdapter, Database::open_in_memory().unwrap())
+            .with_developer_tools_scan_runner(runner.clone());
+        (runner, Arc::new(service))
+    }
+
+    const PROVIDER_START: &str = "start_developer_tools_scan";
+    fn provider_request(service: &ApplicationService<MacOsAdapter>) -> Value {
+        json!({"request":{"requestId":"01234567-89ab-cdef-0123-456789abcdef",
+            "expectedEpoch":service.current_scan().unwrap().epoch,"mode":"quick"}})
+    }
+
+    #[test]
+    fn scan_provider_ipc_contract() {
+        let (runner, service) = provider_fixture();
+        let app = tauri::test::mock_builder()
+            .manage(service.clone())
+            .invoke_handler(crate::application_handler())
+            .build(crate::application_context())
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let call = |cmd, args| invoke(main.as_ref(), cmd, "tauri://localhost", args);
+        let valid = provider_request(&service);
+        for field in [
+            "path",
+            "paths",
+            "limits",
+            "providers",
+            "overrides",
+            "workspaceIds",
+        ] {
+            for nested in [false, true] {
+                let mut invalid = valid.clone();
+                let object = if nested {
+                    &mut invalid["request"]
+                } else {
+                    &mut invalid
+                };
+                object[field] = json!(["fixture"]);
+                assert_eq!(
+                    call(PROVIDER_START, invalid).unwrap_err()["code"],
+                    "invalid_request",
+                    "{field}, nested={nested}"
+                );
+            }
+        }
+        for invalid in [
+            json!({}),
+            valid["request"].clone(),
+            json!({"request":null}),
+            json!([valid["request"]]),
+            json!({"request":[valid["request"]["requestId"], valid["request"]["expectedEpoch"], "quick"]}),
+        ] {
+            assert_eq!(
+                call(PROVIDER_START, invalid).unwrap_err()["code"],
+                "invalid_request"
+            );
+        }
+        assert!(service.current_scan().unwrap().session.is_none());
+        assert_eq!(runner.0.load(Ordering::SeqCst), 0);
+        let first = call(PROVIDER_START, valid.clone()).unwrap();
+        assert_eq!(first["workspaces"], json!([]));
+        assert_eq!(
+            first["developerTools"]["variants"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(
+            call(PROVIDER_START, valid.clone()).unwrap()["sessionId"],
+            first["sessionId"]
+        );
+        let mut workspace = valid;
+        workspace["request"]["workspaceIds"] = json!(["1"]);
+        assert_eq!(
+            call("start_workspace_scan", workspace).unwrap_err()["code"],
+            "request_conflict"
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = call(
+                "get_workspace_scan_session",
+                json!({"sessionId":first["sessionId"]}),
+            )
+            .unwrap();
+            if result["workerActive"] == false {
+                assert_eq!(result["state"], "completed");
+                assert!(result["developerTools"]["variants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["outcome"] == "missing"));
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(runner.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn scan_provider_authority_checks_acl_and_actual_parent() {
+        let (runner, service) = provider_fixture();
+        let entries = Arc::new(AtomicUsize::new(0));
+        let count = entries.clone();
+        let handler = crate::application_handler();
+        let app = tauri::test::mock_builder()
+            .manage(service.clone())
+            .invoke_handler(move |msg| {
+                count.fetch_add(1, Ordering::SeqCst);
+                handler(msg)
+            })
+            .build(crate::application_context())
+            .unwrap();
+        let wrong = tauri::WindowBuilder::new(&app, "other").build().unwrap();
+        let main = wrong
+            .add_child(
+                tauri::WebviewBuilder::new("main", Default::default()),
+                tauri::LogicalPosition::new(0., 0.),
+                tauri::LogicalSize::new(100., 100.),
+            )
+            .unwrap();
+        let child = wrong
+            .add_child(
+                tauri::WebviewBuilder::new("child", Default::default()),
+                tauri::LogicalPosition::new(0., 0.),
+                tauri::LogicalSize::new(100., 100.),
+            )
+            .unwrap();
+        let request = provider_request(&service);
+        for (caller, origin) in [
+            (&child, "tauri://localhost"),
+            (&main, "https://untrusted.example"),
+        ] {
+            let error = invoke(caller, PROVIDER_START, origin, request.clone()).unwrap_err();
+            assert!(error.as_str().unwrap().contains("not allowed"));
+            assert_eq!(entries.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(
+            invoke(&main, PROVIDER_START, "tauri://localhost", request).unwrap_err()["code"],
+            "application_unavailable"
+        );
+        assert_eq!(entries.load(Ordering::SeqCst), 1);
+        assert_eq!(runner.0.load(Ordering::SeqCst), 0);
+        assert!(service.current_scan().unwrap().session.is_none());
+    }
 
     struct Runner {
         entered: mpsc::Sender<()>,

@@ -9,6 +9,7 @@ fn main() {
             "check_workspace",
             "skip_workspace_setup",
             "start_workspace_scan",
+            "start_developer_tools_scan",
             "get_workspace_scan",
             "get_workspace_scan_session",
             "cancel_workspace_scan",
