@@ -87,7 +87,7 @@ impl DeveloperToolsScanRunner for ProviderUi {
     }
 }
 
-async fn activate(main: &Webview, name: &str) -> QaResult<()> {
+pub(super) async fn activate(main: &Webview, name: &str) -> QaResult<()> {
     let label = serde_json::to_string(name).unwrap();
     let script = format!(
         r#"(() => {{

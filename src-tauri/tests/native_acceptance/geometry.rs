@@ -104,10 +104,18 @@ pub(super) async fn run(fixture: &Fixture) -> QaResult<Value> {
 }
 
 pub(super) async fn populated_matrix(main: &Webview) -> QaResult<Value> {
+    restored_matrix(main, false).await
+}
+
+pub(super) async fn runtime_matrix(main: &Webview) -> QaResult<Value> {
+    restored_matrix(main, true).await
+}
+
+async fn restored_matrix(main: &Webview, check_runtimes: bool) -> QaResult<Value> {
     let window = main.window();
     let original_size = window.inner_size().map_err(transport)?;
     let original_zoom = page_zoom(main).await?;
-    let outcome = matrix(main).await;
+    let outcome = matrix(main, check_runtimes).await;
     window.unmaximize().map_err(transport)?;
     window.set_theme(None).map_err(transport)?;
     main.set_zoom(original_zoom).map_err(transport)?;
@@ -119,7 +127,7 @@ pub(super) async fn populated_matrix(main: &Webview) -> QaResult<Value> {
     outcome
 }
 
-async fn matrix(main: &Webview) -> QaResult<Value> {
+async fn matrix(main: &Webview, check_runtimes: bool) -> QaResult<Value> {
     let window = main.window();
     let mut evidence = Vec::new();
     for (theme, dark) in [(tauri::Theme::Light, false), (tauri::Theme::Dark, true)] {
@@ -160,7 +168,8 @@ async fn matrix(main: &Webview) -> QaResult<Value> {
                 ))
             })?;
             assert_layout(&overview, dark)?;
-            let overview_zoom = zoom_measure(main).await?;
+            let runtime_layout = runtime_layout(main, check_runtimes).await?;
+            let overview_zoom = zoom_measure(main, check_runtimes).await?;
             // DOM activation is only for automatic geometry collection. Native
             // keyboard/pointer/focus interaction is a separate human/agent check.
             eval(main, "[...document.querySelectorAll('nav button')].find(b=>b.textContent==='Workspaces').click()").await?;
@@ -172,9 +181,9 @@ async fn matrix(main: &Webview) -> QaResult<Value> {
             .await?;
             let workspaces = measure_css(main).await?;
             assert_layout(&workspaces, dark)?;
-            let zoomed = zoom_measure(main).await?;
+            let zoomed = zoom_measure(main, false).await?;
             evidence.push(json!({"theme":format!("{theme:?}"),"requestedCss":[width,height],"titlebarCorrections":corrections,
-                "overview":overview,"overviewZoom2":overview_zoom,"workspaces":workspaces,"zoom2":zoomed,"restoredNativePageZoom":1.0}));
+                "overview":overview,"runtimeLayout":runtime_layout,"overviewZoom2":overview_zoom,"workspaces":workspaces,"zoom2":zoomed,"restoredNativePageZoom":1.0}));
             eval(main, "[...document.querySelectorAll('nav button')].find(b=>b.textContent==='Overview').click()").await?;
             wait_for(
                 main,
@@ -208,7 +217,9 @@ async fn matrix(main: &Webview) -> QaResult<Value> {
             normal.main_overflow == 0. && normal.document_overflow == 0.,
             "maximized overflow",
         )?;
-        maximized.push(json!({"view":view,"geometry":normal,"zoom2":zoom_measure(main).await?}));
+        let check_view = check_runtimes && view == "Overview";
+        maximized.push(json!({"view":view,"geometry":normal,"runtimeLayout":runtime_layout(main,check_view).await?,
+            "zoom2":zoom_measure(main,check_view).await?}));
     }
     window.unmaximize().map_err(transport)?;
     let result = json!({"matrix":evidence,"maximized":maximized,"nativeInputQa":"AWAITING SEPARATE REVIEW","visualQa":"AWAITING HUMAN REVIEW"});
@@ -216,7 +227,15 @@ async fn matrix(main: &Webview) -> QaResult<Value> {
     Ok(result)
 }
 
-async fn zoom_measure(main: &Webview) -> QaResult<Value> {
+async fn runtime_layout(main: &Webview, enabled: bool) -> QaResult<Option<Value>> {
+    if enabled {
+        runtime_ui::layout_probe(main).await.map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn zoom_measure(main: &Webview, check_runtimes: bool) -> QaResult<Value> {
     main.set_zoom(2.).map_err(transport)?;
     tokio::time::sleep(Duration::from_millis(150)).await;
     let native = page_zoom(main).await?;
@@ -230,9 +249,12 @@ async fn zoom_measure(main: &Webview) -> QaResult<Value> {
             && measured.provider_overflow <= 1.,
         format!("zoom layout {measured:?}"),
     )?;
+    let runtime_layout = runtime_layout(main, check_runtimes).await?;
     main.set_zoom(1.).map_err(transport)?;
     require(page_zoom(main).await? == 1., "zoom restoration")?;
-    Ok(json!({"nativePageZoom":native,"geometry":measured,"restoredNativePageZoom":1.0}))
+    Ok(
+        json!({"nativePageZoom":native,"geometry":measured,"runtimeLayout":runtime_layout,"restoredNativePageZoom":1.0}),
+    )
 }
 
 fn assert_layout(geometry: &Geometry, dark: bool) -> QaResult<()> {

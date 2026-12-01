@@ -4,6 +4,7 @@ mod interaction;
 mod provider_smoke;
 mod provider_ui;
 mod runtime_smoke;
+mod runtime_ui;
 mod scan_smoke;
 mod scan_ui;
 mod scanner;
@@ -32,6 +33,7 @@ pub enum NativeCase {
     ScopedProviderAcl,
     ProviderSmoke,
     RuntimeSmoke,
+    RuntimeUi,
     ProviderUi,
     ScanSmoke,
     ScanUi,
@@ -68,6 +70,7 @@ struct Fixture {
     runtime_runner: Option<Arc<crate::scans::tests::scoped_provider::CountedRuntimeRunner>>,
     smoke: Option<Arc<provider_smoke::Smoke>>,
     runtime_smoke: Option<Arc<runtime_smoke::Smoke>>,
+    runtime_ui: Option<Arc<runtime_ui::RuntimeUi>>,
     provider_ui: Option<Arc<provider_ui::ProviderUi>>,
     ui_runner: Option<Arc<scan_ui::UiRunner>>,
     database_path: PathBuf,
@@ -110,12 +113,13 @@ pub fn main() {
         Some("scoped-provider-acl") => NativeCase::ScopedProviderAcl,
         Some("provider-ui") => NativeCase::ProviderUi,
         Some("runtime-smoke") => NativeCase::RuntimeSmoke,
+        Some("runtime-ui") => NativeCase::RuntimeUi,
         Some("provider-smoke") => NativeCase::ProviderSmoke,
         Some("scan-smoke") => NativeCase::ScanSmoke,
         Some("scan-ui") => NativeCase::ScanUi,
         _ => {
             eprintln!(
-                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scoped-provider-acl|runtime-smoke|provider-smoke|provider-ui|scan-smoke|scan-ui"
+                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scoped-provider-acl|runtime-smoke|runtime-ui|provider-smoke|provider-ui|scan-smoke|scan-ui"
             );
             std::process::exit(2);
         }
@@ -134,7 +138,10 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     builder.prefix("dsm-native-acceptance-");
     let directory = if matches!(
         case,
-        NativeCase::RuntimeSmoke | NativeCase::ProviderSmoke | NativeCase::ProviderUi
+        NativeCase::RuntimeSmoke
+            | NativeCase::RuntimeUi
+            | NativeCase::ProviderSmoke
+            | NativeCase::ProviderUi
     ) {
         builder.tempdir_in("/private/tmp")
     } else {
@@ -147,7 +154,10 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
     let runtime_smoke = matches!(case, NativeCase::RuntimeSmoke)
         .then(|| runtime_smoke::Smoke::build(directory.path()).map(Arc::new))
         .transpose()?;
-    let provider_ui = matches!(case, NativeCase::ProviderUi)
+    let runtime_ui = matches!(case, NativeCase::RuntimeUi)
+        .then(|| runtime_ui::RuntimeUi::build(directory.path()).map(Arc::new))
+        .transpose()?;
+    let provider_ui = matches!(case, NativeCase::ProviderUi | NativeCase::RuntimeUi)
         .then(|| provider_ui::ProviderUi::build(directory.path()).map(Arc::new))
         .transpose()?;
     let database_path = directory.path().join("fixture.sqlite");
@@ -162,7 +172,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         NativeCase::ProviderAcl | NativeCase::ScopedProviderAcl
     )
     .then(|| Arc::new(crate::scans::tests::CountedProviderRunner::default()));
-    let runtime_runner = matches!(case, NativeCase::ScopedProviderAcl)
+    let runtime_runner = matches!(case, NativeCase::ScopedProviderAcl | NativeCase::ProviderUi)
         .then(|| Arc::new(crate::scans::tests::scoped_provider::CountedRuntimeRunner::default()));
     let ui_runner = matches!(case, NativeCase::ScanUi).then(|| {
         Arc::new(scan_ui::UiRunner::new(
@@ -200,18 +210,26 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         }
         None => service,
     };
-    let service = Arc::new(match (&provider_runner, &runtime_runner) {
-        (Some(caches), Some(runtimes)) => {
-            service.with_provider_scan_runners(caches.clone(), runtimes.clone())
-        }
-        _ if runtime_smoke.is_some() => service.with_provider_scan_runners(
-            Arc::new(crate::scans::tests::CountedProviderRunner::default()),
-            runtime_smoke.as_ref().unwrap().clone(),
-        ),
-        _ => service,
-    });
+    let service = Arc::new(
+        match (&provider_runner, &runtime_runner, &provider_ui, &runtime_ui) {
+            (Some(caches), Some(runtimes), _, _) => {
+                service.with_provider_scan_runners(caches.clone(), runtimes.clone())
+            }
+            (_, Some(runtimes), Some(caches), _) => {
+                service.with_provider_scan_runners(caches.clone(), runtimes.clone())
+            }
+            (_, _, Some(caches), Some(runtimes)) => {
+                service.with_provider_scan_runners(caches.clone(), runtimes.clone())
+            }
+            _ if runtime_smoke.is_some() => service.with_provider_scan_runners(
+                Arc::new(crate::scans::tests::CountedProviderRunner::default()),
+                runtime_smoke.as_ref().unwrap().clone(),
+            ),
+            _ => service,
+        },
+    );
     let workspace_count = match case {
-        NativeCase::ProviderSmoke | NativeCase::RuntimeSmoke => 0,
+        NativeCase::ProviderSmoke | NativeCase::RuntimeSmoke | NativeCase::RuntimeUi => 0,
         NativeCase::ProviderUi => 1,
         _ => 12,
     };
@@ -292,6 +310,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         runtime_runner,
         smoke,
         runtime_smoke,
+        runtime_ui,
         provider_ui,
         ui_runner,
         database_path,
@@ -318,6 +337,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
                         NativeCase::InheritedLayout => geometry::run(&fixture).await,
                         NativeCase::ProviderUi => provider_ui::run(&fixture).await,
                         NativeCase::RuntimeSmoke => runtime_smoke::run(&fixture).await,
+                        NativeCase::RuntimeUi => runtime_ui::run(&fixture).await,
                         NativeCase::ProviderSmoke => provider_smoke::run(&fixture).await,
                         NativeCase::ScanSmoke => scan_smoke::run(&fixture).await,
                         NativeCase::ScanUi => scan_ui::run(&fixture).await,
