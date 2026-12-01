@@ -10,6 +10,16 @@ pub trait DeveloperToolsScanRunner: Send + Sync {
     ) -> (ScanReport, DeveloperToolsResult);
 }
 
+/// A runtime worker publishes only the sealed Node projection.
+pub trait NodeRuntimesScanRunner: Send + Sync {
+    fn run(
+        &self,
+        mode: ScanMode,
+        control: &ScanControl,
+        publish: &mut dyn FnMut(ScanProgress, NodeRuntimesResult),
+    ) -> (ScanReport, NodeRuntimesResult);
+}
+
 pub struct MetadataProviderRunner {
     discovery: Box<dyn ProviderDiscovery>,
     filesystem: Box<dyn ScanFilesystem>,

@@ -1,5 +1,6 @@
-use crate::{ApplicationService, DeveloperToolsScanRunner};
+use crate::{ApplicationService, DeveloperToolsScanRunner, NodeRuntimesScanRunner};
 use dev_storage_core::{
+    providers::{NodeRuntimesResult, ProviderScanGroup},
     scanner::*,
     workspaces::{StoredWorkspace, WorkspaceRecord},
 };
@@ -28,32 +29,38 @@ fn unix_millis() -> Result<DecimalQuantity, ScanFailure> {
 #[derive(PartialEq, Eq)]
 enum ScanIntent {
     Workspace(ScanRequest),
-    DeveloperTools(DeveloperToolsScanRequest),
+    Provider(ProviderScanRequest),
 }
 impl ScanIntent {
     fn request_id(&self) -> &ScanRequestId {
         match self {
             Self::Workspace(r) => &r.request_id,
-            Self::DeveloperTools(r) => &r.request_id,
+            Self::Provider(r) => &r.request_id,
         }
     }
     fn expected_epoch(&self) -> &ScanEpoch {
         match self {
             Self::Workspace(r) => &r.expected_epoch,
-            Self::DeveloperTools(r) => &r.expected_epoch,
+            Self::Provider(r) => &r.expected_epoch,
         }
     }
     fn mode(&self) -> ScanMode {
         match self {
             Self::Workspace(r) => r.mode,
-            Self::DeveloperTools(r) => r.mode,
+            Self::Provider(r) => r.mode,
         }
     }
 }
 
 enum Worker {
     Workspace(Arc<dyn ScanRunner>),
-    DeveloperTools(Arc<dyn DeveloperToolsScanRunner>),
+    JavaScriptCaches(Arc<dyn DeveloperToolsScanRunner>),
+    NodeRuntimes(Arc<dyn NodeRuntimesScanRunner>),
+}
+
+struct ProviderRunners {
+    caches: Arc<dyn DeveloperToolsScanRunner>,
+    runtimes: Arc<dyn NodeRuntimesScanRunner>,
 }
 
 struct Session {
@@ -84,7 +91,8 @@ struct Shared {
 pub(crate) struct ScanCoordinator {
     shared: Arc<Shared>,
     runner: Option<Arc<dyn ScanRunner>>,
-    provider_runner: Option<Arc<dyn DeveloperToolsScanRunner>>,
+    legacy_cache_runner: Option<Arc<dyn DeveloperToolsScanRunner>>,
+    scoped_runners: Option<ProviderRunners>,
     #[cfg(test)]
     fail_spawn: bool,
     #[cfg(test)]
@@ -108,7 +116,8 @@ impl ScanCoordinator {
                 changed: std::sync::Condvar::new(),
             }),
             runner,
-            provider_runner: None,
+            legacy_cache_runner: None,
+            scoped_runners: None,
             #[cfg(test)]
             fail_spawn: false,
             #[cfg(test)]
@@ -264,9 +273,14 @@ fn initial(
                     })
                     .collect(),
             ),
-            ScanIntent::DeveloperTools(_) => {
-                ScanSnapshotScope::JavaScriptCaches(Box::new(DeveloperToolsResult::pending()))
-            }
+            ScanIntent::Provider(r) => match r.group {
+                ProviderScanGroup::JavaScriptCaches => {
+                    ScanSnapshotScope::JavaScriptCaches(Box::new(DeveloperToolsResult::pending()))
+                }
+                ProviderScanGroup::NodeRuntimes => {
+                    ScanSnapshotScope::NodeRuntimes(Box::new(NodeRuntimesResult::pending()))
+                }
+            },
         },
         metrics: empty_metrics(),
         coverage: Coverage::Unavailable,
@@ -314,6 +328,8 @@ fn incomplete(snapshot: &mut ScanSnapshot, cancelled: bool) {
                 }
             }
         }
+        // Version and manager rows retain the engine's actual coverage. A stop
+        // in a later version cannot invalidate an already measured earlier one.
         ScanSnapshotScope::NodeRuntimes(_) => {}
     }
 }
@@ -400,7 +416,7 @@ fn live_fits(snapshot: &ScanSnapshot) -> bool {
 fn replace_progress(
     candidate: &mut ScanSnapshot,
     progress: ScanProgress,
-    tools: Option<DeveloperToolsResult>,
+    provider_scope: Option<ScanSnapshotScope>,
 ) -> bool {
     let limits = ScanLimits::for_mode(candidate.mode);
     if progress.workspaces.len() != candidate.workspaces().len()
@@ -417,9 +433,15 @@ fn replace_progress(
     {
         return false;
     }
-    match (&mut candidate.scope, tools) {
+    match (&mut candidate.scope, provider_scope) {
         (ScanSnapshotScope::Workspaces(rows), None) => *rows = progress.workspaces,
-        (ScanSnapshotScope::JavaScriptCaches(current), Some(tools)) => **current = tools,
+        (
+            ScanSnapshotScope::JavaScriptCaches(current),
+            Some(ScanSnapshotScope::JavaScriptCaches(rows)),
+        ) => *current = rows,
+        (ScanSnapshotScope::NodeRuntimes(current), Some(ScanSnapshotScope::NodeRuntimes(rows))) => {
+            *current = rows
+        }
         _ => return false,
     }
     candidate.metrics = progress.metrics;
@@ -433,7 +455,7 @@ fn publish(
     shared: &Shared,
     id: &ScanSessionId,
     progress: ScanProgress,
-    tools: Option<DeveloperToolsResult>,
+    provider_scope: Option<ScanSnapshotScope>,
 ) {
     let mut state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
     if state.shutdown {
@@ -450,11 +472,16 @@ fn publish(
         return;
     }
     let mut candidate = session.snapshot.clone();
-    let valid = replace_progress(&mut candidate, progress, tools);
+    let valid = replace_progress(&mut candidate, progress, provider_scope);
     if candidate.workspaces().iter().any(|r| r.metrics.is_some())
         || candidate
             .developer_tools()
             .is_some_and(|tools| tools.variants().iter().any(|r| r.metrics().is_some()))
+        || candidate.node_runtimes().is_some_and(|rows| {
+            rows.managers()
+                .iter()
+                .any(|manager| manager.metrics().is_some())
+        })
     {
         candidate.state = ScanState::Running;
     }
@@ -475,7 +502,7 @@ fn publish(
 fn finish(
     shared: &Shared,
     id: &ScanSessionId,
-    report: Result<(ScanReport, Option<DeveloperToolsResult>), Box<dyn std::any::Any + Send>>,
+    report: Result<(ScanReport, Option<ScanSnapshotScope>), Box<dyn std::any::Any + Send>>,
     reservation: crate::activity::ScanReservation,
 ) {
     let mut state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -487,16 +514,16 @@ fn finish(
         {
             let mut candidate = session.snapshot.clone();
             let (report_state, report_failure) = match report {
-                Ok((report, tools)) => {
+                Ok((report, provider_scope)) => {
                     if let Some(reason) = report.stop_reason {
                         session.control.request_stop(reason);
                     }
-                    let initialization_failed = tools.is_none()
+                    let initialization_failed = provider_scope.is_none()
                         && report.failure.is_some()
                         && report.progress.workspaces.is_empty();
                     if !session.publication_limited
                         && !initialization_failed
-                        && (!replace_progress(&mut candidate, report.progress, tools)
+                        && (!replace_progress(&mut candidate, report.progress, provider_scope)
                             || !live_fits(&candidate))
                     {
                         session.publication_limited = true;
@@ -624,7 +651,17 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         mut self,
         runner: Arc<dyn DeveloperToolsScanRunner>,
     ) -> Self {
-        self.scans.provider_runner = Some(runner);
+        self.scans.legacy_cache_runner = Some(runner);
+        self
+    }
+    /// Install both groups for the explicit provider route. The legacy cache
+    /// command retains its own worker configuration.
+    pub fn with_provider_scan_runners(
+        mut self,
+        caches: Arc<dyn DeveloperToolsScanRunner>,
+        runtimes: Arc<dyn NodeRuntimesScanRunner>,
+    ) -> Self {
+        self.scans.scoped_runners = Some(ProviderRunners { caches, runtimes });
         self
     }
     fn resolve_roots(&self, request: &ScanRequest) -> Result<Vec<StoredWorkspace>, ScanFailure> {
@@ -656,15 +693,49 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         Ok(roots)
     }
     pub fn start_scan(&self, request: ScanRequest) -> Result<ScanSnapshot, ScanFailure> {
-        self.start_intent(ScanIntent::Workspace(request))
+        self.start_intent(
+            ScanIntent::Workspace(request),
+            self.scans.runner.clone().map(Worker::Workspace),
+        )
     }
     pub fn start_developer_tools_scan(
         &self,
         request: DeveloperToolsScanRequest,
     ) -> Result<ScanSnapshot, ScanFailure> {
-        self.start_intent(ScanIntent::DeveloperTools(request))
+        self.start_intent(
+            ScanIntent::Provider(ProviderScanRequest {
+                request_id: request.request_id,
+                expected_epoch: request.expected_epoch,
+                mode: request.mode,
+                group: ProviderScanGroup::JavaScriptCaches,
+            }),
+            self.scans
+                .legacy_cache_runner
+                .clone()
+                .map(Worker::JavaScriptCaches),
+        )
     }
-    fn start_intent(&self, request: ScanIntent) -> Result<ScanSnapshot, ScanFailure> {
+    pub fn start_provider_scan(
+        &self,
+        request: ProviderScanRequest,
+    ) -> Result<ScanSnapshot, ScanFailure> {
+        let runner = self
+            .scans
+            .scoped_runners
+            .as_ref()
+            .map(|runners| match request.group {
+                ProviderScanGroup::JavaScriptCaches => {
+                    Worker::JavaScriptCaches(runners.caches.clone())
+                }
+                ProviderScanGroup::NodeRuntimes => Worker::NodeRuntimes(runners.runtimes.clone()),
+            });
+        self.start_intent(ScanIntent::Provider(request), runner)
+    }
+    fn start_intent(
+        &self,
+        request: ScanIntent,
+        runner: Option<Worker>,
+    ) -> Result<ScanSnapshot, ScanFailure> {
         let mut state = self
             .scans
             .shared
@@ -688,21 +759,13 @@ impl<A: PlatformAdapter> ApplicationService<A> {
         if request.expected_epoch() != &state.epoch()? {
             return Err(failure(ScanErrorCode::StaleEpoch));
         }
-        let runner = match &request {
-            ScanIntent::Workspace(_) => self.scans.runner.clone().map(Worker::Workspace),
-            ScanIntent::DeveloperTools(_) => self
-                .scans
-                .provider_runner
-                .clone()
-                .map(Worker::DeveloperTools),
-        }
-        .ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))?;
+        let runner = runner.ok_or_else(|| failure(ScanErrorCode::ApplicationUnavailable))?;
         let reservation = self.activity.try_scan()?;
         let mode = request.mode();
         let control = self.scans.control(mode);
         let roots = match &request {
             ScanIntent::Workspace(r) => self.resolve_roots(r)?,
-            ScanIntent::DeveloperTools(_) => vec![],
+            ScanIntent::Provider(_) => vec![],
         };
         let generation = state
             .generation
@@ -732,12 +795,22 @@ impl<A: PlatformAdapter> ApplicationService<A> {
                         });
                         (report, None)
                     }
-                    Worker::DeveloperTools(runner) => {
-                        let (report, tools) =
-                            runner.run(mode, &worker_control, &mut |progress, tools| {
-                                publish(&shared, &id, progress, Some(tools))
+                    Worker::JavaScriptCaches(runner) => {
+                        let scope =
+                            |rows| Some(ScanSnapshotScope::JavaScriptCaches(Box::new(rows)));
+                        let (report, rows) =
+                            runner.run(mode, &worker_control, &mut |progress, rows| {
+                                publish(&shared, &id, progress, scope(rows))
                             });
-                        (report, Some(tools))
+                        (report, scope(rows))
+                    }
+                    Worker::NodeRuntimes(runner) => {
+                        let scope = |rows| Some(ScanSnapshotScope::NodeRuntimes(Box::new(rows)));
+                        let (report, rows) =
+                            runner.run(mode, &worker_control, &mut |progress, rows| {
+                                publish(&shared, &id, progress, scope(rows))
+                            });
+                        (report, scope(rows))
                     }
                 }));
                 finish(&shared, &id, report, reservation);

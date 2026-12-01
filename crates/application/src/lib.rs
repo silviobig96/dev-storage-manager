@@ -11,7 +11,7 @@ mod workspaces;
 pub use activity::{ActivityGate, WorkspaceChangeGuard};
 pub use provider_scans::{
     project_runtime_progress, DeveloperToolsScanRunner, MetadataProviderRunner,
-    RuntimeProjectionError,
+    NodeRuntimesScanRunner, RuntimeProjectionError,
 };
 pub use scans::{MetadataScanRunner, ScanRunner};
 

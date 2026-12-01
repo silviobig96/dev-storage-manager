@@ -1227,6 +1227,7 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
 }
 
 mod provider_scans;
+mod scoped_provider_scans;
 
 #[test]
 fn scan_runtime_scoped_diagnostic_does_not_consume_the_session_stop_group() {
