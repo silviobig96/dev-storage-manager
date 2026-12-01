@@ -13,11 +13,35 @@ pub fn project_runtime_progress(
     discovered: &NodeRuntimesResult,
     measured: RootScanProgress,
 ) -> Result<(ScanProgress, NodeRuntimesResult), RuntimeProjectionError> {
+    // Engine publications carry one slot for each selected proof in first-owner
+    // order. Initialization failures may return no slots and no observations.
+    let selected = discovered
+        .managers()
+        .iter()
+        .flat_map(|manager| manager.versions())
+        .map(|version| ScanRootKey::Runtime(version.key()));
+    if !measured.roots.is_empty() && !measured.roots.iter().map(|root| root.key).eq(selected) {
+        return Err(RuntimeProjectionError::InvalidScope);
+    }
     let mut result = discovered.clone();
     for root in measured.roots {
         let ScanRootKey::Runtime(key) = root.key else {
             return Err(RuntimeProjectionError::InvalidScope);
         };
+        let has_metrics = root.metrics.is_some();
+        let state_consistent = match root.state {
+            WorkspaceScanState::Pending
+            | WorkspaceScanState::Validating
+            | WorkspaceScanState::Unavailable => !has_metrics,
+            WorkspaceScanState::Completed | WorkspaceScanState::Running => has_metrics,
+            WorkspaceScanState::Partial | WorkspaceScanState::Cancelled => true,
+        };
+        if !state_consistent
+            || (!has_metrics
+                && (root.coverage != Coverage::Unavailable || !root.covered_by.is_empty()))
+        {
+            return Err(RuntimeProjectionError::InvalidScope);
+        }
         let observation = match root.metrics {
             Some(metrics) => {
                 let covered_by = root

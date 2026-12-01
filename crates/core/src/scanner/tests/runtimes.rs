@@ -317,3 +317,44 @@ fn scan_runtime_walker_overflow_preserves_the_last_counted_file() {
     assert_eq!(report.progress.metrics.unique_files.0, 1);
     assert_eq!(report.progress.roots[1].coverage, Coverage::Partial);
 }
+
+#[test]
+fn scan_runtime_exact_eof_budget_leaves_other_versions_unanchored() {
+    for second_dir in [1, 2] {
+        let mut fs = Filesystem::default();
+        fs.directory(1, vec![entry(90, EntryKind::RegularFile, 13)]);
+        fs.directory(2, vec![]);
+        let report = provider_scan(
+            &fs,
+            vec![
+                runtime(NvmDefault, 2, 1),
+                runtime(NvmDefault, 1, second_dir),
+            ],
+            7,
+            5,
+        );
+        assert_eq!(report.stop_reason, Some(StopReason::EntryLimit));
+        assert_eq!(report.state, ScanState::Partial);
+        assert_eq!(report.progress.entry_attempts.0, 7);
+        assert_eq!(report.progress.metrics.observed_logical_bytes.0, 13);
+        assert_eq!(
+            report.progress.roots[0].state,
+            WorkspaceScanState::Completed
+        );
+        assert_eq!(
+            report.progress.roots[0].coverage,
+            Coverage::CompleteWithinPolicy
+        );
+        assert_eq!(report.progress.roots[1].state, WorkspaceScanState::Pending);
+        assert!(report.progress.roots[1].metrics.is_none());
+        let counters = fs.counters.lock().unwrap();
+        assert_eq!(
+            counters
+                .events
+                .iter()
+                .filter(|e| e.starts_with("anchor:"))
+                .count(),
+            1
+        );
+    }
+}

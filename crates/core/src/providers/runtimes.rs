@@ -548,13 +548,13 @@ impl NodeRuntimesResult {
     }
 
     /// Replace an observation of a selected root or add one within both caps.
-    pub fn update(&mut self, mut row: RuntimeVersionResult) -> bool {
-        if row
-            .covered_by
-            .iter()
-            .any(|&owner| self.version(owner).is_none())
-        {
-            row = runtime_row(row.key, &RuntimeObservation::Unavailable);
+    pub fn update(&mut self, row: RuntimeVersionResult) -> bool {
+        if row.covered_by.iter().any(|&owner| {
+            !self
+                .version(owner)
+                .is_some_and(|r| r.outcome == RuntimeVersionOutcome::Measured)
+        }) {
+            return false;
         }
         let total: usize = self
             .managers
@@ -588,7 +588,16 @@ impl NodeRuntimesResult {
         key: RuntimeVersionKey,
         observation: &RuntimeObservation,
     ) -> bool {
-        self.version(key).is_some() && self.update(runtime_row(key, observation))
+        if self.version(key).is_none() {
+            return false;
+        }
+        let row = runtime_row(key, observation);
+        if matches!(observation, RuntimeObservation::Measured { .. })
+            && row.outcome != RuntimeVersionOutcome::Measured
+        {
+            return false;
+        }
+        self.update(row)
     }
 
     /// Sum each manager's exclusive contributions. Publish all three summaries

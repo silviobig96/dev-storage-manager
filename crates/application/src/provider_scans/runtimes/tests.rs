@@ -259,24 +259,35 @@ fn scan_runtime_manager_overflow_never_publishes_a_complete_aggregate() {
 }
 
 #[test]
-fn scan_runtime_references_require_an_earlier_selected_proof() {
-    let selected = [proof(VoltaDefault, 1)];
-    let absent_owner = proof(NvmDefault, 3).key();
-    let alias = ScanMetrics {
-        references_deduplicated: DecimalQuantity(1),
-        unique_directories: DecimalQuantity(0),
-        ..empty_root()
-    };
-    let roots = vec![row(&selected[0], Some(alias), &[absent_owner])];
-    let (_, result) =
-        project_runtime_progress(&discovered(&selected), progress(roots, empty_root())).unwrap();
-    let manager = &result.managers()[2];
-    assert_eq!(
-        manager.versions()[0].outcome(),
-        RuntimeVersionOutcome::Unavailable
-    );
-    assert!(manager.metrics().is_none());
-    assert!(manager.versions()[0].covered_by().is_empty());
+fn scan_runtime_invalid_measured_rows_cannot_publish_unattributed_bytes() {
+    let proofs = [
+        proof(NvmDefault, 5),
+        proof(FnmLegacyHome, 3),
+        proof(VoltaDefault, 2),
+    ];
+    let absent = proof(NvmDefault, 99).key();
+    for (owner, inconsistent) in [
+        (absent, false),
+        (proofs[1].key(), false),
+        (proofs[0].key(), true),
+    ] {
+        let mut metrics = file(60, Some(32));
+        metrics.references_deduplicated = DecimalQuantity(1);
+        if inconsistent {
+            metrics.unique_files = DecimalQuantity(0);
+        }
+        let roots = vec![
+            row(&proofs[0], Some(file(40, Some(16))), &[]),
+            row(&proofs[1], None, &[]),
+            row(&proofs[2], Some(metrics), &[owner]),
+        ];
+        let projected =
+            project_runtime_progress(&discovered(&proofs), progress(roots, file(100, Some(48))));
+        assert!(matches!(
+            projected,
+            Err(RuntimeProjectionError::InvalidScope)
+        ));
+    }
 }
 
 #[test]
@@ -315,4 +326,27 @@ fn scan_runtime_parent_change_qualifies_the_location_and_retains_earlier_version
         Coverage::Partial
     );
     assert_eq!(progress.coverage, Coverage::Partial);
+}
+
+#[test]
+fn scan_runtime_duplicate_or_contradictory_slots_cannot_overwrite_ownership() {
+    let proofs = [proof(NvmDefault, 3), proof(VoltaDefault, 2)];
+    let owner = row(&proofs[0], Some(file(40, Some(16))), &[]);
+    let mut alias_metrics = file(60, Some(32));
+    alias_metrics.references_deduplicated = DecimalQuantity(1);
+    let alias = row(&proofs[1], Some(alias_metrics), &[proofs[0].key()]);
+    let mut unavailable = alias.clone();
+    unavailable.state = WorkspaceScanState::Unavailable;
+    for roots in [
+        vec![owner.clone(), alias.clone(), row(&proofs[0], None, &[])],
+        vec![owner.clone(), unavailable],
+        vec![owner, row(&proofs[1], None, &[proofs[0].key()])],
+    ] {
+        let projected =
+            project_runtime_progress(&discovered(&proofs), progress(roots, file(100, Some(48))));
+        assert!(matches!(
+            projected,
+            Err(RuntimeProjectionError::InvalidScope)
+        ));
+    }
 }

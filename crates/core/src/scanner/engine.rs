@@ -317,6 +317,13 @@ pub fn scan_roots_with_diagnostics(
     // partial after panic, without a follow-up filesystem call.
     if engine.stop_reason.is_some() || failure.is_some() {
         for index in 0..engine.roots.len() {
+            // A runtime that never started has no observed identity or metrics.
+            // Keeping it pending also preserves its gap in the shared coverage.
+            if matches!(engine.roots[index], ScanRoot::Runtime(_))
+                && engine.states[index] == WorkspaceScanState::Pending
+            {
+                continue;
+            }
             if matches!(
                 engine.states[index],
                 WorkspaceScanState::Pending
@@ -540,6 +547,11 @@ impl Engine {
         for index in 0..self.roots.len() {
             self.current_root = index;
             control.checkpoint()?;
+            if matches!(self.roots[index], ScanRoot::Runtime(_))
+                && self.attempts >= self.limits.max_entry_attempts()
+            {
+                return Err(StopReason::EntryLimit);
+            }
             let owner = RootSlot::new(index);
             let layout_changed = matches!(self.roots[index].key(), ScanRootKey::Runtime(k) if Some(k.layout()) == changed_layout);
             if !layout_changed
