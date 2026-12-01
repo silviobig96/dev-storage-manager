@@ -111,6 +111,13 @@ impl ScanFilesystem for Filesystem {
                     root.root.identity.as_str().parse().unwrap(),
                 )
             }
+            ScanRoot::Runtime(proof) => {
+                budget
+                    .expect("shared runtime revalidation budget")
+                    .charge_native_call()
+                    .map_err(ScanIoError::Diagnostic)?;
+                (proof.key().directory_name(), proof.root_identity().file_id)
+            }
             ScanRoot::Provider(proof) => {
                 budget
                     .expect("shared provider revalidation budget")
@@ -1272,9 +1279,9 @@ fn scan_provider_yarn_root_exclusions() {
         assert_eq!(report.progress.diagnostics.len(), 1);
         let group = &report.progress.diagnostics[0];
         assert_eq!(
-            (group.root, group.code, group.count.0),
+            (group.scope, group.code, group.count.0),
             (
-                Some(ScanRootKey::Provider(variant)),
+                DiagnosticScope::Root(ScanRootKey::Provider(variant)),
                 ScanDiagnosticCode::ProviderEntryExcluded,
                 2
             )
@@ -1356,8 +1363,8 @@ fn scan_provider_revalidation_cap_retains_prior_measurement_and_untouched_roots(
     assert_eq!(report.progress.roots[2].state, WorkspaceScanState::Pending);
     assert_eq!(report.progress.diagnostics.len(), 1);
     assert_eq!(
-        report.progress.diagnostics[0].root,
-        Some(ScanRootKey::Provider(PnpmStoreV10))
+        report.progress.diagnostics[0].scope,
+        DiagnosticScope::Root(ScanRootKey::Provider(PnpmStoreV10))
     );
     assert_eq!(
         report.progress.diagnostics[0].code,
@@ -1443,3 +1450,5 @@ fn scan_provider_filtered_directory_alias_retains_scope_of_first_walk() {
         assert!(!events.contains(&"open:3".to_owned()));
     }
 }
+
+mod runtimes;

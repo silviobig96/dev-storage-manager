@@ -9,7 +9,10 @@ mod provider_scans;
 mod scans;
 mod workspaces;
 pub use activity::{ActivityGate, WorkspaceChangeGuard};
-pub use provider_scans::{DeveloperToolsScanRunner, MetadataProviderRunner};
+pub use provider_scans::{
+    project_runtime_progress, DeveloperToolsScanRunner, MetadataProviderRunner,
+    RuntimeProjectionError,
+};
 pub use scans::{MetadataScanRunner, ScanRunner};
 
 pub struct ApplicationService<A> {

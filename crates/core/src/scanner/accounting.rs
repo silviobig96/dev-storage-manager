@@ -2,6 +2,79 @@ use super::{
     Coverage, DecimalQuantity, EntryKind, ObjectIdentity, ReadDecision, ScanEntry, ScanErrorCode,
     ScanFailure, ScanLimits, ScanMetrics, ScanReadPolicy, StopReason,
 };
+
+impl ScanMetrics {
+    /// Combine exclusive observations, preserving independent logical and
+    /// allocation coverage and every known contribution, including known zero.
+    pub(crate) fn checked_add_exclusive(&self, other: &Self) -> Result<Self, StopReason> {
+        let sum = |left: DecimalQuantity, right: DecimalQuantity| {
+            left.0
+                .checked_add(right.0)
+                .map(DecimalQuantity)
+                .ok_or(StopReason::QuantityOverflow)
+        };
+        let allocated = match (
+            self.observed_allocated_bytes,
+            other.observed_allocated_bytes,
+        ) {
+            (Some(left), Some(right)) => Some(sum(left, right)?),
+            (left, right) => left.or(right),
+        };
+        let logical_complete = self.logical_coverage == Coverage::CompleteWithinPolicy
+            && other.logical_coverage == Coverage::CompleteWithinPolicy;
+        let allocation_complete = self.allocated_coverage == Coverage::CompleteWithinPolicy
+            && other.allocated_coverage == Coverage::CompleteWithinPolicy;
+        Ok(Self {
+            observed_logical_bytes: sum(self.observed_logical_bytes, other.observed_logical_bytes)?,
+            observed_allocated_bytes: allocated,
+            unique_files: sum(self.unique_files, other.unique_files)?,
+            unique_directories: sum(self.unique_directories, other.unique_directories)?,
+            references_deduplicated: sum(
+                self.references_deduplicated,
+                other.references_deduplicated,
+            )?,
+            allocation_measured_files: sum(
+                self.allocation_measured_files,
+                other.allocation_measured_files,
+            )?,
+            allocation_unknown_files: sum(
+                self.allocation_unknown_files,
+                other.allocation_unknown_files,
+            )?,
+            policy_excluded_entries: sum(
+                self.policy_excluded_entries,
+                other.policy_excluded_entries,
+            )?,
+            unmeasured_entries_lower_bound: sum(
+                self.unmeasured_entries_lower_bound,
+                other.unmeasured_entries_lower_bound,
+            )?,
+            unmeasured_bytes: logical_complete.then_some(DecimalQuantity(0)),
+            logical_coverage: if logical_complete {
+                Coverage::CompleteWithinPolicy
+            } else {
+                Coverage::Partial
+            },
+            allocated_coverage: if allocated.is_none() {
+                Coverage::Unavailable
+            } else if allocation_complete {
+                Coverage::CompleteWithinPolicy
+            } else {
+                Coverage::Partial
+            },
+        })
+    }
+
+    /// An unresolved scope has no known byte bound. Preserve any observed allocation.
+    pub fn mark_scope_gap(&mut self) {
+        self.logical_coverage = Coverage::Partial;
+        self.unmeasured_bytes = None;
+        if self.allocated_coverage == Coverage::CompleteWithinPolicy {
+            self.allocated_coverage = Coverage::Partial;
+        }
+    }
+}
+
 /// Index into the engine's bounded, ordered set of roots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RootSlot(u8);

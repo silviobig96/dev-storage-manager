@@ -2,7 +2,7 @@ use super::policy::{consistent_metrics, RUNTIME_PROTECTION};
 use super::{ArtifactKind, ProviderProtection};
 use crate::scanner::{
     CloudFact, Coverage, DecimalQuantity, EntryKind, ObjectIdentity, ReadDecision, ReadFacts,
-    ScanMetrics, ScanReadPolicy,
+    ScanMetrics, ScanReadPolicy, StopReason,
 };
 use serde::Serialize;
 use std::cmp::{Ordering, Reverse};
@@ -12,7 +12,9 @@ use std::fmt;
 pub const MAX_RUNTIME_VERSIONS: usize = 32;
 pub const MAX_RUNTIME_VERSIONS_PER_MANAGER: usize = 24;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeManager {
     Nvm,
@@ -25,7 +27,9 @@ impl RuntimeManager {
 }
 
 /// Catalog and first-owner order. A layout determines exactly one manager.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeLayout {
     NvmDefault,
@@ -372,7 +376,10 @@ pub fn validate_runtime_observation(
     proof: &RuntimeRootProof,
     observation: &RuntimeObservation,
 ) -> RuntimeVersionResult {
-    let key = proof.key();
+    runtime_row(proof.key(), observation)
+}
+
+fn runtime_row(key: RuntimeVersionKey, observation: &RuntimeObservation) -> RuntimeVersionResult {
     let mut row = RuntimeVersionResult {
         key,
         artifact: ArtifactKind::NodeRuntimeDirectory,
@@ -473,6 +480,18 @@ impl RuntimeManagerResult {
         &self.locations
     }
 
+    pub fn has_scope_gap(&self) -> bool {
+        self.locations.iter().any(|row| {
+            !matches!(
+                row.outcome,
+                RuntimeLocationOutcome::Missing | RuntimeLocationOutcome::Checked
+            )
+        }) || self
+            .versions
+            .iter()
+            .any(|row| row.outcome != RuntimeVersionOutcome::Measured)
+    }
+
     pub fn versions(&self) -> &[RuntimeVersionResult] {
         &self.versions
     }
@@ -529,7 +548,14 @@ impl NodeRuntimesResult {
     }
 
     /// Replace an observation of a selected root or add one within both caps.
-    pub fn update(&mut self, row: RuntimeVersionResult) -> bool {
+    pub fn update(&mut self, mut row: RuntimeVersionResult) -> bool {
+        if row
+            .covered_by
+            .iter()
+            .any(|&owner| self.version(owner).is_none())
+        {
+            row = runtime_row(row.key, &RuntimeObservation::Unavailable);
+        }
         let total: usize = self
             .managers
             .iter()
@@ -547,6 +573,58 @@ impl NodeRuntimesResult {
             Err(_) => return false,
         }
         true
+    }
+
+    fn version(&self, key: RuntimeVersionKey) -> Option<&RuntimeVersionResult> {
+        self.managers[key.manager() as usize]
+            .versions
+            .iter()
+            .find(|row| row.key == key)
+    }
+
+    /// Measurement can update only a row admitted earlier with a sealed proof.
+    pub fn apply_measurement(
+        &mut self,
+        key: RuntimeVersionKey,
+        observation: &RuntimeObservation,
+    ) -> bool {
+        self.version(key).is_some() && self.update(runtime_row(key, observation))
+    }
+
+    /// Sum each manager's exclusive contributions. Publish all three summaries
+    /// together only after every counter has been checked for overflow.
+    pub fn aggregate_managers(&mut self) -> Result<(), StopReason> {
+        let mut totals = [None, None, None];
+        for (manager, total) in self.managers.iter().zip(&mut totals) {
+            let mut measured = manager
+                .versions
+                .iter()
+                .filter_map(RuntimeVersionResult::metrics);
+            let Some(first) = measured.next() else {
+                continue;
+            };
+            let mut aggregate = first.clone();
+            for metrics in measured {
+                aggregate = aggregate.checked_add_exclusive(metrics)?;
+            }
+            if manager.has_scope_gap() {
+                aggregate.mark_scope_gap();
+            }
+            *total = Some(aggregate);
+        }
+        for (manager, metrics) in self.managers.iter_mut().zip(totals) {
+            manager.coverage = metrics.as_ref().map_or(Coverage::Unavailable, |m| {
+                if m.logical_coverage == Coverage::CompleteWithinPolicy
+                    && m.allocated_coverage == Coverage::CompleteWithinPolicy
+                {
+                    Coverage::CompleteWithinPolicy
+                } else {
+                    Coverage::Partial
+                }
+            });
+            manager.metrics = metrics;
+        }
+        Ok(())
     }
 
     pub fn managers(&self) -> &[RuntimeManagerResult; 3] {

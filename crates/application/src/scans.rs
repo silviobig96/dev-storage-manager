@@ -329,12 +329,15 @@ fn stopped(snapshot: &mut ScanSnapshot, reason: StopReason) {
 fn terminal_diagnostic(snapshot: &mut ScanSnapshot, reason: StopReason) {
     let code = ScanDiagnosticCode::from(reason);
     if snapshot.diagnostics.len() < ScanLimits::for_mode(snapshot.mode).max_diagnostic_groups()
-        && !snapshot
-            .diagnostics
-            .iter()
-            .any(|d| d.workspace_id.is_none() && d.provider_root_id.is_none() && d.code == code)
+        && !snapshot.diagnostics.iter().any(|d| {
+            d.workspace_id.is_none()
+                && d.provider_root_id.is_none()
+                && d.runtime.is_none()
+                && d.code == code
+        })
     {
         snapshot.diagnostics.push(ScanDiagnostic {
+            runtime: None,
             provider_root_id: None,
             workspace_id: None,
             code,

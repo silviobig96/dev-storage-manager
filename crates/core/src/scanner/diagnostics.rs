@@ -1,10 +1,18 @@
 use super::*;
+use crate::providers::RuntimeLayout;
 #[cfg(test)]
 use crate::workspaces::WorkspaceId;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticScope {
+    Session,
+    Root(ScanRootKey),
+    RuntimeLayout(RuntimeLayout),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootDiagnostic {
-    pub root: Option<ScanRootKey>,
+    pub scope: DiagnosticScope,
     pub code: ScanDiagnosticCode,
     pub severity: DiagnosticSeverity,
     pub count: DecimalQuantity,
@@ -12,12 +20,19 @@ pub struct RootDiagnostic {
 
 impl From<RootDiagnostic> for ScanDiagnostic {
     fn from(group: RootDiagnostic) -> Self {
-        let (workspace_id, provider_root_id) = match group.root {
-            Some(ScanRootKey::Workspace(id)) => (Some(id), None),
-            Some(ScanRootKey::Provider(id)) => (None, Some(id)),
-            None => (None, None),
+        let (workspace_id, provider_root_id, runtime) = match group.scope {
+            DiagnosticScope::Root(ScanRootKey::Workspace(id)) => (Some(id), None, None),
+            DiagnosticScope::Root(ScanRootKey::Provider(id)) => (None, Some(id), None),
+            DiagnosticScope::Root(ScanRootKey::Runtime(key)) => {
+                (None, None, Some(RuntimeDiagnosticScope::Version(key)))
+            }
+            DiagnosticScope::RuntimeLayout(layout) => {
+                (None, None, Some(RuntimeDiagnosticScope::Layout(layout)))
+            }
+            DiagnosticScope::Session => (None, None, None),
         };
         Self {
+            runtime,
             workspace_id,
             provider_root_id,
             code: group.code,
@@ -54,10 +69,32 @@ impl ScanDiagnostics {
         code: ScanDiagnosticCode,
         severity: DiagnosticSeverity,
     ) -> Result<(), StopReason> {
+        self.record_scope(
+            root.map_or(DiagnosticScope::Session, DiagnosticScope::Root),
+            code,
+            severity,
+        )
+    }
+
+    pub fn record_runtime_layout(
+        &mut self,
+        layout: RuntimeLayout,
+        code: ScanDiagnosticCode,
+        severity: DiagnosticSeverity,
+    ) -> Result<(), StopReason> {
+        self.record_scope(DiagnosticScope::RuntimeLayout(layout), code, severity)
+    }
+
+    fn record_scope(
+        &mut self,
+        scope: DiagnosticScope,
+        code: ScanDiagnosticCode,
+        severity: DiagnosticSeverity,
+    ) -> Result<(), StopReason> {
         if let Some(group) = self
             .groups
             .iter_mut()
-            .find(|group| group.root == root && group.code == code && group.severity == severity)
+            .find(|group| group.scope == scope && group.code == code && group.severity == severity)
         {
             let Some(count) = group.count.0.checked_add(1) else {
                 self.record_stop(StopReason::QuantityOverflow);
@@ -74,7 +111,7 @@ impl ScanDiagnostics {
             return Err(StopReason::DiagnosticLimit);
         }
         self.groups.push(RootDiagnostic {
-            root,
+            scope,
             code,
             severity,
             count: DecimalQuantity(1),
@@ -91,7 +128,7 @@ impl ScanDiagnostics {
         loop {
             let code = reason.into();
             if let Some(group) = self.groups.iter_mut().find(|group| {
-                group.root.is_none()
+                group.scope == DiagnosticScope::Session
                     && group.code == code
                     && group.severity == DiagnosticSeverity::Warning
             }) {
@@ -103,7 +140,7 @@ impl ScanDiagnostics {
                 }
             } else {
                 self.groups.push(RootDiagnostic {
-                    root: None,
+                    scope: DiagnosticScope::Session,
                     code,
                     severity: DiagnosticSeverity::Warning,
                     count: DecimalQuantity(1),
@@ -262,6 +299,7 @@ mod tests {
         snapshot.worker_active = false;
         snapshot.stop_reason = Some(StopReason::ResultLimit);
         snapshot.diagnostics.push(ScanDiagnostic {
+            runtime: None,
             provider_root_id: None,
             workspace_id: None,
             code: ScanDiagnosticCode::ResultLimit,

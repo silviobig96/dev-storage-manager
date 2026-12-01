@@ -66,7 +66,9 @@ fn project(
                 .into_iter()
                 .map(|key| match key {
                     ScanRootKey::Provider(id) => id,
-                    ScanRootKey::Workspace(_) => unreachable!("provider-only scan"),
+                    ScanRootKey::Workspace(_) | ScanRootKey::Runtime(_) => {
+                        unreachable!("cache-only scan")
+                    }
                 })
                 .collect();
         } else if root.state == WorkspaceScanState::Unavailable {
@@ -261,3 +263,6 @@ impl DeveloperToolsScanRunner for MetadataProviderRunner {
 
 #[cfg(test)]
 mod tests;
+
+mod runtimes;
+pub use runtimes::{project_runtime_progress, RuntimeProjectionError};

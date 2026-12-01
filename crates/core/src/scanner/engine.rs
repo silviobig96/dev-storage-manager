@@ -151,7 +151,9 @@ impl RootScanProgress {
 fn workspace_key(key: ScanRootKey) -> WorkspaceId {
     match key {
         ScanRootKey::Workspace(id) => id,
-        ScanRootKey::Provider(_) => unreachable!("workspace-only projection"),
+        ScanRootKey::Provider(_) | ScanRootKey::Runtime(_) => {
+            unreachable!("workspace-only projection")
+        }
     }
 }
 
@@ -273,7 +275,10 @@ pub fn scan_roots_with_diagnostics(
     roots.sort_by_key(ScanRoot::key);
     let invalid = if roots.is_empty() {
         Some(ScanErrorCode::ScopeEmpty)
-    } else if roots.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
+    } else if roots.windows(2).any(|pair| {
+        std::mem::discriminant(&pair[0]) != std::mem::discriminant(&pair[1])
+            || pair[0].key() == pair[1].key()
+    }) {
         Some(ScanErrorCode::InvalidRequest)
     } else if roots
         .iter()
@@ -525,13 +530,22 @@ impl Engine {
         control: &ScanControl,
         publish: &mut dyn FnMut(RootScanProgress),
     ) -> Result<(), StopReason> {
-        let mut revalidation = DiscoveryBudget::default();
+        // The batch was validated as homogeneous before allocating the identity table.
+        let mut revalidation = match &self.roots[0] {
+            ScanRoot::Workspace(_) => None,
+            ScanRoot::Provider(_) => Some(DiscoveryBudget::default()),
+            ScanRoot::Runtime(_) => Some(DiscoveryBudget::runtime_revalidation()),
+        };
+        let mut changed_layout = None;
         for index in 0..self.roots.len() {
             self.current_root = index;
             control.checkpoint()?;
             let owner = RootSlot::new(index);
-            if matches!(self.roots[index], ScanRoot::Provider(_))
-                && revalidation.native_calls_exhausted()
+            let layout_changed = matches!(self.roots[index].key(), ScanRootKey::Runtime(k) if Some(k.layout()) == changed_layout);
+            if !layout_changed
+                && revalidation
+                    .as_ref()
+                    .is_some_and(DiscoveryBudget::native_calls_exhausted)
             {
                 self.revalidation_cutoff = true;
                 self.diagnostic(owner, ScanDiagnosticCode::ProviderProbeLimit)?;
@@ -547,13 +561,25 @@ impl Engine {
             }
             control.checkpoint()?;
             let root = &self.roots[index];
-            let budget = matches!(root, ScanRoot::Provider(_)).then_some(&mut revalidation);
-            let result = fs.anchor_root(root, budget, control);
+            // Sorted runtime roots from a layout are contiguous. Never reopen a
+            // parent that changed, even if a later lookup could appear to match.
+            let result = if layout_changed {
+                Err(ScanIoError::Diagnostic(
+                    ScanDiagnosticCode::RuntimeParentChanged,
+                ))
+            } else {
+                fs.anchor_root(root, revalidation.as_mut(), control)
+            };
             control.checkpoint()?;
             let cursor = match result {
                 Ok(cursor) => cursor,
                 Err(ScanIoError::Stopped(reason)) => return Err(reason),
                 Err(ScanIoError::Diagnostic(code)) => {
+                    if let (ScanDiagnosticCode::RuntimeParentChanged, ScanRoot::Runtime(proof)) =
+                        (code, root)
+                    {
+                        changed_layout = Some(proof.key().layout());
+                    }
                     self.states[index] = WorkspaceScanState::Unavailable;
                     self.accounting.mark_incomplete(owner, 0)?;
                     self.diagnostic(owner, code)?;

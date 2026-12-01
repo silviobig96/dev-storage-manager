@@ -595,6 +595,7 @@ fn scan_lifecycle_unavailable_partial_and_panic_are_terminal() {
                 update.coverage = Coverage::Unavailable;
                 update.metrics = empty_metrics();
                 update.diagnostics.push(ScanDiagnostic {
+                    runtime: None,
                     provider_root_id: None,
                     workspace_id: Some(roots[0].id),
                     code: ScanDiagnosticCode::RootDenied,
@@ -760,6 +761,7 @@ fn scan_lifecycle_terminal_and_vector_limits_preserve_prefix() {
                 2 => {
                     invalid.diagnostics = vec![
                         ScanDiagnostic {
+                            runtime: None,
                             provider_root_id: None,
                             workspace_id: None,
                             code: ScanDiagnosticCode::EntryDenied,
@@ -1154,6 +1156,7 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
             stopped.finished_at = Some(DecimalQuantity(u64::MAX));
             stopped.failure = Some(failure(ScanErrorCode::ApplicationUnavailable));
             stopped.diagnostics.push(ScanDiagnostic {
+                runtime: None,
                 provider_root_id: None,
                 workspace_id: None,
                 code: reason.into(),
@@ -1224,3 +1227,32 @@ fn scan_cancellation_reserve_exact_safe_envelope_acknowledges_while_blocked() {
 }
 
 mod provider_scans;
+
+#[test]
+fn scan_runtime_scoped_diagnostic_does_not_consume_the_session_stop_group() {
+    let epoch = ScanEpoch::new(42, 1, 0);
+    let intent = ScanIntent::Workspace(ScanRequest {
+        request_id: ScanRequestId::try_from("00000000-1111-1111-1111-111111111111".to_owned())
+            .unwrap(),
+        expected_epoch: epoch.clone(),
+        workspace_ids: vec![],
+        mode: ScanMode::Quick,
+    });
+    let mut snapshot = initial(&intent, &[], epoch, 1).unwrap();
+    snapshot.scope = ScanSnapshotScope::NodeRuntimes(Box::new(
+        dev_storage_core::providers::NodeRuntimesResult::pending(),
+    ));
+    snapshot.diagnostics.push(ScanDiagnostic {
+        runtime: Some(RuntimeDiagnosticScope::Layout(
+            dev_storage_core::providers::RuntimeLayout::VoltaDefault,
+        )),
+        provider_root_id: None,
+        workspace_id: None,
+        code: ScanDiagnosticCode::EntryLimit,
+        severity: DiagnosticSeverity::Warning,
+        count: DecimalQuantity(1),
+    });
+    terminal_diagnostic(&mut snapshot, StopReason::EntryLimit);
+    assert_eq!(snapshot.diagnostics.len(), 2);
+    assert!(snapshot.diagnostics[1].runtime.is_none());
+}

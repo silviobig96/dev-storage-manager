@@ -3,6 +3,7 @@ use super::SafetyLevel;
 use crate::providers::{
     catalog, validate_provider_observation, NodeRuntimesResult, ProviderMarker,
     ProviderObservation, ProviderOutcome, ProviderResult, ProviderRootId, ProviderScanGroup,
+    RuntimeLayout, RuntimeManager, RuntimeRootProof, RuntimeVersion, RuntimeVersionKey,
 };
 use crate::workspaces::{StoredWorkspace, WorkspaceId};
 use serde::ser::SerializeStruct;
@@ -22,12 +23,14 @@ pub struct ObjectIdentity {
 pub enum ScanRootKey {
     Workspace(WorkspaceId),
     Provider(ProviderRootId),
+    Runtime(RuntimeVersionKey),
 }
 
 #[derive(Debug, Clone)]
 pub enum ScanRoot {
     Workspace(StoredWorkspace),
     Provider(ProviderRootProof),
+    Runtime(RuntimeRootProof),
 }
 
 impl ScanRoot {
@@ -35,6 +38,7 @@ impl ScanRoot {
         match self {
             Self::Workspace(root) => ScanRootKey::Workspace(root.id),
             Self::Provider(proof) => ScanRootKey::Provider(proof.id),
+            Self::Runtime(proof) => ScanRootKey::Runtime(proof.key()),
         }
     }
 }
@@ -163,16 +167,42 @@ pub fn provider_entry_decision(
     }
 }
 
-/// Each phase gets its own 192-call allowance; every root in that phase shares it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum BudgetProfile {
+    #[default]
+    Cache,
+    RuntimeDiscovery,
+    RuntimeRevalidation,
+}
+
+/// A phase shares one fixed profile across all selected locations and roots.
 #[derive(Debug, Default)]
 pub struct DiscoveryBudget {
+    profile: BudgetProfile,
     native_calls: u16,
+    candidate_attempts: u8,
     cursor_attempts: [u8; 5],
 }
 impl DiscoveryBudget {
-    const NATIVE_CALL_LIMIT: u16 = 192;
+    pub fn runtime_discovery() -> Self {
+        Self {
+            profile: BudgetProfile::RuntimeDiscovery,
+            ..Self::default()
+        }
+    }
+    pub fn runtime_revalidation() -> Self {
+        Self {
+            profile: BudgetProfile::RuntimeRevalidation,
+            ..Self::default()
+        }
+    }
     pub fn native_calls_exhausted(&self) -> bool {
-        self.native_calls == Self::NATIVE_CALL_LIMIT
+        self.native_calls
+            >= match self.profile {
+                BudgetProfile::Cache => 192,
+                BudgetProfile::RuntimeDiscovery => 1_536,
+                BudgetProfile::RuntimeRevalidation => 2_048,
+            }
     }
     pub fn charge_native_call(&mut self) -> Result<(), ScanDiagnosticCode> {
         if self.native_calls_exhausted() {
@@ -186,7 +216,7 @@ impl DiscoveryBudget {
         root: ProviderRootId,
     ) -> Result<(), ScanDiagnosticCode> {
         let used = &mut self.cursor_attempts[root as usize];
-        if *used == 32 {
+        if self.profile != BudgetProfile::Cache || *used >= 32 {
             return Err(ScanDiagnosticCode::ProviderSampleLimit);
         }
         *used += 1;
@@ -199,6 +229,36 @@ impl DiscoveryBudget {
         }
         self.charge_cursor_attempt(root)?;
         self.charge_native_call()
+    }
+    /// Charge one logical name attempt and its first native read together. Further
+    /// raw reads for dot entries use only the native call counter.
+    pub fn charge_runtime_name_call(
+        &mut self,
+        layout: RuntimeLayout,
+    ) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls_exhausted() {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        let used = &mut self.cursor_attempts[layout as usize];
+        if self.profile != BudgetProfile::RuntimeDiscovery || *used >= 64 {
+            return Err(ScanDiagnosticCode::RuntimeNameLimit);
+        }
+        *used += 1;
+        self.native_calls += 1;
+        Ok(())
+    }
+    pub fn charge_runtime_candidate(&mut self) -> Result<(), ScanDiagnosticCode> {
+        if self.native_calls_exhausted() {
+            return Err(ScanDiagnosticCode::ProviderProbeLimit);
+        }
+        if self.profile != BudgetProfile::RuntimeDiscovery || self.candidate_attempts >= 64 {
+            return Err(ScanDiagnosticCode::RuntimeCandidateLimit);
+        }
+        self.candidate_attempts += 1;
+        Ok(())
+    }
+    pub fn runtime_candidate_attempts(&self) -> u8 {
+        self.candidate_attempts
     }
     pub fn cursor_attempts(&self) -> u64 {
         self.cursor_attempts
@@ -667,6 +727,9 @@ pub enum DiagnosticSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanDiagnosticCode {
+    RuntimeNameLimit,
+    RuntimeCandidateLimit,
+    RuntimeParentChanged,
     ProviderEvidenceMissing,
     ProviderEntryExcluded,
     ProviderProbeLimit,
@@ -701,6 +764,11 @@ pub enum ScanDiagnosticCode {
 impl ScanDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
+            Self::RuntimeNameLimit => "The runtime location name limit was reached.",
+            Self::RuntimeCandidateLimit => "The runtime candidate check limit was reached.",
+            Self::RuntimeParentChanged => {
+                "The runtime version location changed after it was listed."
+            }
             Self::ProviderEvidenceMissing => "The required cache layout evidence was absent.",
             Self::ProviderEntryExcluded => "An entry is outside this cache layout.",
             Self::ProviderProbeLimit => "The provider metadata call limit was reached.",
@@ -764,10 +832,60 @@ impl From<StopReason> for ScanDiagnosticCode {
     }
 }
 
+/// A discovery location or an admitted version. The manager always derives from the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeDiagnosticScope {
+    Layout(RuntimeLayout),
+    Version(RuntimeVersionKey),
+}
+
+impl Serialize for RuntimeDiagnosticScope {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Version(key) => key.serialize(serializer),
+            Self::Layout(layout) => {
+                let mut row = serializer.serialize_struct("RuntimeDiagnosticScope", 2)?;
+                row.serialize_field("manager", &layout.manager())?;
+                row.serialize_field("layout", layout)?;
+                row.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RuntimeDiagnosticScope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            manager: RuntimeManager,
+            layout: RuntimeLayout,
+            version: Option<String>,
+        }
+        let raw = Wire::deserialize(deserializer)?;
+        if raw.manager != raw.layout.manager() {
+            return Err(serde::de::Error::custom(
+                "runtime manager conflicts with layout",
+            ));
+        }
+        match raw.version {
+            Some(version) => {
+                let triple: RuntimeVersion = RuntimeLayout::VoltaDefault
+                    .parse_name(OsStr::new(&version))
+                    .ok_or_else(|| serde::de::Error::custom("invalid runtime version"))?
+                    .version();
+                Ok(Self::Version(RuntimeVersionKey::new(raw.layout, triple)))
+            }
+            None => Ok(Self::Layout(raw.layout)),
+        }
+    }
+}
+
 /// Grouped root-level diagnostics cannot contain arbitrary text or child paths.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanDiagnostic {
+    pub runtime: Option<RuntimeDiagnosticScope>,
     pub provider_root_id: Option<ProviderRootId>,
     pub workspace_id: Option<WorkspaceId>,
     pub code: ScanDiagnosticCode,
@@ -779,24 +897,41 @@ impl Serialize for ScanDiagnostic {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut value = serializer.serialize_struct(
             "ScanDiagnostic",
-            5 + usize::from(self.provider_root_id.is_some()),
+            5 + usize::from(self.provider_root_id.is_some()) + usize::from(self.runtime.is_some()),
         )?;
         value.serialize_field("workspaceId", &self.workspace_id)?;
         value.serialize_field("code", &self.code)?;
         value.serialize_field("severity", &self.severity)?;
         value.serialize_field("count", &self.count)?;
-        let message = match (self.provider_root_id, self.code) {
-            (Some(_), ScanDiagnosticCode::RootMissing) => "The cache folder could not be found.",
-            (Some(_), ScanDiagnosticCode::RootDenied) => "Access to the cache folder was denied.",
-            (Some(_), ScanDiagnosticCode::RootChanged) => {
+        let message = match (self.runtime, self.provider_root_id, self.code) {
+            (Some(_), _, ScanDiagnosticCode::RootMissing) => {
+                "The runtime folder could not be found."
+            }
+            (Some(_), _, ScanDiagnosticCode::RootDenied) => {
+                "Access to the runtime folder was denied."
+            }
+            (Some(_), _, ScanDiagnosticCode::RootChanged) => {
+                "The runtime folder changed after discovery."
+            }
+            (Some(_), _, ScanDiagnosticCode::RootTooBroad) => {
+                "The runtime folder is outside the allowed scope."
+            }
+            (_, Some(_), ScanDiagnosticCode::RootMissing) => "The cache folder could not be found.",
+            (_, Some(_), ScanDiagnosticCode::RootDenied) => {
+                "Access to the cache folder was denied."
+            }
+            (_, Some(_), ScanDiagnosticCode::RootChanged) => {
                 "The cache folder changed after discovery."
             }
-            (Some(_), ScanDiagnosticCode::RootTooBroad) => {
+            (_, Some(_), ScanDiagnosticCode::RootTooBroad) => {
                 "The cache folder is outside the allowed scope."
             }
             _ => self.code.message(),
         };
         value.serialize_field("message", message)?;
+        if let Some(scope) = self.runtime {
+            value.serialize_field("runtime", &scope)?;
+        }
         if let Some(id) = self.provider_root_id {
             value.serialize_field("providerRootId", &id)?;
         }
@@ -1209,6 +1344,7 @@ mod tests {
     #[test]
     fn scan_provider_discovery_diagnostic_serialization_contains_only_fixed_copy() {
         let diagnostic = ScanDiagnostic {
+            runtime: None,
             provider_root_id: None,
             workspace_id: None,
             code: ScanDiagnosticCode::ProviderEvidenceMissing,
