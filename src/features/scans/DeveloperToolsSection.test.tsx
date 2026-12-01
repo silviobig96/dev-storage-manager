@@ -1,44 +1,15 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { OverviewView } from '../../views/OverviewView';
-import { scanController, scanMetrics, scanSnapshot } from './scanTestFixtures';
+import {
+  providerVariants as variants,
+  providerRow as row,
+  scanController,
+  scanMetrics,
+  scanSnapshot,
+} from './scanTestFixtures';
 import type { ProviderResult, ScanSnapshot } from '../../lib/scans';
 
-const variants = [
-  ['npm_cacache', '~/.npm/_cacache/content-v2'],
-  ['yarn_classic_v6', '~/Library/Caches/Yarn/v6'],
-  ['yarn_modern_global', '~/.yarn/berry/cache'],
-  ['pnpm_store_v10', '~/Library/pnpm/store/v10/files'],
-  ['pnpm_store_v11', '~/Library/pnpm/store/v11/files'],
-] as const;
-
-function row(
-  index: number,
-  overrides: Partial<ProviderResult> = {},
-): ProviderResult {
-  const [rootId, locationLabel] = variants[index]!;
-  return {
-    rootId,
-    locationLabel,
-    providerId: index === 0 ? 'npm' : index < 3 ? 'yarn' : 'pnpm',
-    artifactKind: index < 3 ? 'package_cache' : 'package_store',
-    category: 'javascript.package_storage',
-    evidence: [],
-    metrics: null,
-    coverage: 'unavailable',
-    proposedProtection: 'protected',
-    validatedProtection: {
-      safetyLevel: 'protected',
-      policyVersion: 'javascript-cache-observation-v1',
-      allowedActions: [],
-      reclaimability: 'unknown',
-    },
-    outcome: 'missing',
-    explanation: 'default_location_missing',
-    coveredByRootIds: [],
-    ...overrides,
-  };
-}
 function show(rows: ProviderResult[], overrides: Partial<ScanSnapshot> = {}) {
   render(
     <OverviewView

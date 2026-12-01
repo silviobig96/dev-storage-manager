@@ -544,6 +544,9 @@ it('recovers a live workspace worker without substituting a lost tools request',
   expect(result.current.pendingStart).toEqual({ scope: 'tools', mode: 'deep' });
   await act(() => result.current.start(['1'], 'deep'));
   expect(ipc.mock.calls).toHaveLength(3);
+  await act(() => result.current.startDeveloperTools('deep'));
+  expect(ipc.mock.calls).toHaveLength(3);
+  expect(result.current.pendingStart).toEqual({ scope: 'tools', mode: 'deep' });
   await advance(249);
   expect(ipc.mock.calls).toHaveLength(3);
   await advance(1);

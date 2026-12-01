@@ -13,6 +13,8 @@ import { useWorkspaces } from '../features/workspaces/useWorkspaces';
 import * as api from '../lib/workspaces';
 import type { WorkspaceScanController } from '../features/scans/useWorkspaceScan';
 import {
+  providerVariants,
+  providerRow,
   scanController,
   scanSnapshot,
 } from '../features/scans/scanTestFixtures';
@@ -106,6 +108,25 @@ afterEach(() => {
 });
 
 describe('Workspaces view', () => {
+  it('identifies an all-missing tools scan without claiming it measured data', async () => {
+    render(
+      <Harness
+        scan={scanController({
+          snapshot: scanSnapshot({
+            workspaces: [],
+            coverage: 'unavailable',
+            developerTools: {
+              variants: providerVariants.map((_, index) => providerRow(index)),
+            },
+          }),
+        })}
+      />,
+    );
+    expect(
+      await screen.findByText('The latest scan was a developer tools scan.'),
+    ).toBeVisible();
+    expect(screen.queryByText(/latest scan measured/i)).toBeNull();
+  });
   it.each(['Cancel', 'Escape'] as const)(
     'restores usable row focus after %s closes a dialog frozen by late scan status',
     async (dismissal) => {

@@ -226,7 +226,8 @@ class ScanController {
   startDeveloperTools = (mode: ScanMode) =>
     this.begin({ scope: 'tools', mode });
   private begin = async (intent: StartIntent): Promise<void> => {
-    if (!this.active || this.mutation) return;
+    if (!this.active || this.mutation || this.state.snapshot?.workerActive)
+      return;
     if (this.pending) {
       if (
         this.pending.scope !== intent.scope ||
@@ -242,12 +243,7 @@ class ScanController {
         this.publish({ error: new ScanCommandError('request_conflict') });
         return;
       }
-    } else if (
-      this.state.status !== 'ready' ||
-      !this.epoch ||
-      this.state.snapshot?.workerActive
-    )
-      return;
+    } else if (this.state.status !== 'ready' || !this.epoch) return;
     this.clearTimer();
     this.mutation = true;
     const generation = this.generation;

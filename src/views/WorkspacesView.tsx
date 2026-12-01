@@ -287,7 +287,7 @@ export function WorkspacesView({
                 ? 'Developer tools scan status is unconfirmed. Check Overview.'
                 : scan.snapshot?.workerActive
                   ? 'Developer tools scan is active in Overview.'
-                  : 'The latest scan measured developer tools.'}
+                  : 'The latest scan was a developer tools scan.'}
           </p>
           {openTools && (
             <Button onClick={openTools}>
