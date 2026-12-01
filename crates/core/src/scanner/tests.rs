@@ -1392,3 +1392,54 @@ fn scan_provider_revalidation_cutoff_before_first_measurement_is_partial() {
     assert_eq!(report.progress.coverage, Coverage::Unavailable);
     assert_eq!(report.progress.entry_attempts.0, 4);
 }
+
+#[test]
+fn scan_provider_filtered_directory_alias_retains_scope_of_first_walk() {
+    for nested in [false, true] {
+        let mut fs = Filesystem::default();
+        let mut package = entry(2, EntryKind::Directory, 0);
+        package.name = "npm-package".into();
+        let mut sibling = entry(3, EntryKind::Directory, 0);
+        sibling.name = "repository".into();
+        fs.directory(1, vec![package, sibling]);
+        fs.directory(2, vec![entry(9, EntryKind::RegularFile, 12)]);
+        fs.directory(3, vec![entry(10, EntryKind::RegularFile, 40)]);
+        let alias = if nested {
+            fs.directory(4, vec![entry(1, EntryKind::Directory, 0)]);
+            4
+        } else {
+            1
+        };
+        let report = provider_scan(
+            &fs,
+            vec![
+                provider(YarnClassicV6, 1),
+                provider(PnpmStoreV10, alias),
+                provider(PnpmStoreV11, alias),
+            ],
+            100,
+            0,
+        );
+        assert_eq!(report.state, ScanState::Partial);
+        assert_eq!(
+            report.progress.roots[0].coverage,
+            Coverage::CompleteWithinPolicy
+        );
+        assert_eq!(report.progress.metrics.logical_coverage, Coverage::Partial);
+        assert_eq!(
+            report.progress.metrics.allocated_coverage,
+            Coverage::Partial
+        );
+        assert_eq!(report.progress.metrics.observed_logical_bytes.0, 12);
+        for row in &report.progress.roots[1..] {
+            assert_eq!(row.state, WorkspaceScanState::Partial);
+            let metrics = row.metrics.as_ref().unwrap();
+            assert_eq!(metrics.logical_coverage, Coverage::Partial);
+            assert_ne!(metrics.allocated_coverage, Coverage::CompleteWithinPolicy);
+            assert_eq!(metrics.observed_logical_bytes.0, 0);
+        }
+        let events = &fs.counters.lock().unwrap().events;
+        assert_eq!(events.iter().filter(|s| *s == "finish:1").count(), 1);
+        assert!(!events.contains(&"open:3".to_owned()));
+    }
+}

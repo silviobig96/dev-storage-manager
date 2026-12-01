@@ -655,7 +655,11 @@ impl Engine {
                     let Some(decision) =
                         provider_entry_decision(proof.id(), &entry.name, &entry.facts)
                     else {
-                        self.accounting.record_exclusion(owner)?;
+                        self.accounting.record_provider_exclusion(
+                            owner,
+                            stack[top].identity,
+                            &entry,
+                        )?;
                         self.diagnostic(owner, ScanDiagnosticCode::ProviderEntryExcluded)?;
                         self.publish(control, publish, false);
                         continue;
@@ -729,15 +733,7 @@ impl Engine {
                     }
                 }
                 ObservationOutcome::Unmeasured => {
-                    let fixed_exclusion = matches!(
-                        decision,
-                        ReadDecision::Skip(
-                            ReadSkipReason::SymlinkExcluded
-                                | ReadSkipReason::SpecialExcluded
-                                | ReadSkipReason::MountExcluded
-                        )
-                    );
-                    if !fixed_exclusion {
+                    if !decision.is_fixed_exclusion() {
                         for frame in stack.iter_mut() {
                             frame.partial = true;
                         }

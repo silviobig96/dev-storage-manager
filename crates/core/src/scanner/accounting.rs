@@ -55,7 +55,9 @@ struct IdentitySlot {
     owner: RootSlot,
     state: u8,
     allocation_incomplete: bool,
-    padding: [u8; 17],
+    // The owner completed its Yarn scope, but a later alias may admit more entries.
+    provider_filtered: bool,
+    padding: [u8; 16],
 }
 
 impl IdentitySlot {
@@ -70,7 +72,8 @@ impl IdentitySlot {
         dependents: 0,
         state: 0,
         allocation_incomplete: false,
-        padding: [0; 17],
+        provider_filtered: false,
+        padding: [0; 16],
     };
 
     fn directory_logical_coverage(self) -> Option<Coverage> {
@@ -231,7 +234,16 @@ impl ScanAccounting {
     }
 
     /// Policy exclusions are observable counters, never identities or file bytes.
-    pub fn record_exclusion(&mut self, owner: RootSlot) -> Result<(), StopReason> {
+    pub fn record_provider_exclusion(
+        &mut self,
+        owner: RootSlot,
+        directory: ObjectIdentity,
+        entry: &ScanEntry,
+    ) -> Result<(), StopReason> {
+        if !ScanReadPolicy::evaluate(&entry.facts).is_fixed_exclusion() {
+            let index = self.locate(directory)?;
+            self.slots[index].provider_filtered = true;
+        }
         self.record_omission(owner, true, false, 0)
     }
 
@@ -278,13 +290,8 @@ impl ScanAccounting {
         metadata: &ScanEntry,
         decision: ReadDecision,
     ) -> Result<ObservationOutcome, StopReason> {
-        if let ReadDecision::Skip(reason) = decision {
-            let incomplete = !matches!(
-                reason,
-                super::ReadSkipReason::SymlinkExcluded
-                    | super::ReadSkipReason::MountExcluded
-                    | super::ReadSkipReason::SpecialExcluded
-            );
+        if let ReadDecision::Skip(_) = decision {
+            let incomplete = !decision.is_fixed_exclusion();
             self.record_omission(owner, true, incomplete, u64::from(incomplete))?;
             return Ok(ObservationOutcome::Unmeasured);
         }
@@ -310,7 +317,13 @@ impl ScanAccounting {
             if owner != first_owner {
                 root.covered_by |= 1 << first_index;
             }
-            let directory_logical_coverage = slot.directory_logical_coverage();
+            // Only the original, unique provider root uses that first-level filter.
+            // A later reference has a different root policy or is an ordinary descendant.
+            let directory_logical_coverage = if slot.provider_filtered {
+                Some(Coverage::Partial)
+            } else {
+                slot.directory_logical_coverage()
+            };
             if directory_logical_coverage
                 .is_some_and(|coverage| coverage != Coverage::CompleteWithinPolicy)
             {
@@ -347,7 +360,8 @@ impl ScanAccounting {
                 },
                 allocation_incomplete: metadata.facts.kind == EntryKind::RegularFile
                     && metadata.allocated_bytes.is_none(),
-                padding: [0; 17],
+                provider_filtered: false,
+                padding: [0; 16],
             };
             if metadata.facts.kind == EntryKind::Directory {
                 ObservationOutcome::Directory
