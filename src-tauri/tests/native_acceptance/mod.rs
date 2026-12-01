@@ -28,6 +28,7 @@ pub enum NativeCase {
     InheritedLayout,
     ScannerAcl,
     ProviderAcl,
+    ScopedProviderAcl,
     ProviderSmoke,
     ProviderUi,
     ScanSmoke,
@@ -62,6 +63,7 @@ struct Fixture {
     entries: Arc<Mutex<BTreeMap<String, usize>>>,
     runner: Option<Arc<scanner::CountedRunner>>,
     provider_runner: Option<Arc<crate::scans::tests::CountedProviderRunner>>,
+    runtime_runner: Option<Arc<crate::scans::tests::scoped_provider::CountedRuntimeRunner>>,
     smoke: Option<Arc<provider_smoke::Smoke>>,
     provider_ui: Option<Arc<provider_ui::ProviderUi>>,
     ui_runner: Option<Arc<scan_ui::UiRunner>>,
@@ -102,13 +104,14 @@ pub fn main() {
         Some("inherited-layout") => NativeCase::InheritedLayout,
         Some("scanner-acl") => NativeCase::ScannerAcl,
         Some("provider-acl") => NativeCase::ProviderAcl,
+        Some("scoped-provider-acl") => NativeCase::ScopedProviderAcl,
         Some("provider-ui") => NativeCase::ProviderUi,
         Some("provider-smoke") => NativeCase::ProviderSmoke,
         Some("scan-smoke") => NativeCase::ScanSmoke,
         Some("scan-ui") => NativeCase::ScanUi,
         _ => {
             eprintln!(
-                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|provider-smoke|provider-ui|scan-smoke|scan-ui"
+                "FAIL: expected --case inherited-acl|inherited-layout|scanner-acl|provider-acl|scoped-provider-acl|provider-smoke|provider-ui|scan-smoke|scan-ui"
             );
             std::process::exit(2);
         }
@@ -139,10 +142,18 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         .transpose()?;
     let database_path = directory.path().join("fixture.sqlite");
     let database = Database::open(&database_path).map_err(transport)?;
-    let runner = matches!(case, NativeCase::ScannerAcl | NativeCase::ProviderAcl)
-        .then(|| Arc::new(scanner::CountedRunner::default()));
-    let provider_runner = matches!(case, NativeCase::ProviderAcl)
-        .then(|| Arc::new(crate::scans::tests::CountedProviderRunner::default()));
+    let runner = matches!(
+        case,
+        NativeCase::ScannerAcl | NativeCase::ProviderAcl | NativeCase::ScopedProviderAcl
+    )
+    .then(|| Arc::new(scanner::CountedRunner::default()));
+    let provider_runner = matches!(
+        case,
+        NativeCase::ProviderAcl | NativeCase::ScopedProviderAcl
+    )
+    .then(|| Arc::new(crate::scans::tests::CountedProviderRunner::default()));
+    let runtime_runner = matches!(case, NativeCase::ScopedProviderAcl)
+        .then(|| Arc::new(crate::scans::tests::scoped_provider::CountedRuntimeRunner::default()));
     let ui_runner = matches!(case, NativeCase::ScanUi).then(|| {
         Arc::new(scan_ui::UiRunner::new(
             std::env::args().any(|arg| arg == "--interactive-acceptance"),
@@ -169,7 +180,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         }
         None => ApplicationService::new(MacOsAdapter, database),
     };
-    let service = Arc::new(match &provider_runner {
+    let service = match &provider_runner {
         Some(runner) => service.with_developer_tools_scan_runner(runner.clone()),
         None if provider_ui.is_some() => {
             service.with_developer_tools_scan_runner(provider_ui.as_ref().unwrap().clone())
@@ -178,6 +189,12 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
             service.with_developer_tools_scan_runner(smoke.as_ref().unwrap().clone())
         }
         None => service,
+    };
+    let service = Arc::new(match (&provider_runner, &runtime_runner) {
+        (Some(caches), Some(runtimes)) => {
+            service.with_provider_scan_runners(caches.clone(), runtimes.clone())
+        }
+        _ => service,
     });
     let workspace_count = match case {
         NativeCase::ProviderSmoke => 0,
@@ -258,6 +275,7 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
         entries,
         runner,
         provider_runner,
+        runtime_runner,
         smoke,
         provider_ui,
         ui_runner,
@@ -280,7 +298,8 @@ pub fn run_case(case: NativeCase) -> QaResult<NativeEvidence> {
                     let outcome = match case {
                         NativeCase::InheritedAcl
                         | NativeCase::ScannerAcl
-                        | NativeCase::ProviderAcl => acl::run(&fixture, case).await,
+                        | NativeCase::ProviderAcl
+                        | NativeCase::ScopedProviderAcl => acl::run(&fixture, case).await,
                         NativeCase::InheritedLayout => geometry::run(&fixture).await,
                         NativeCase::ProviderUi => provider_ui::run(&fixture).await,
                         NativeCase::ProviderSmoke => provider_smoke::run(&fixture).await,

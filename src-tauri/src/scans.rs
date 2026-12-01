@@ -1,7 +1,7 @@
 use dev_storage_application::ApplicationService;
 use dev_storage_core::scanner::{
-    DeveloperToolsScanRequest, ScanErrorCode, ScanFailure, ScanRequest, ScanSessionId,
-    ScanSnapshot, ScanStatus,
+    DeveloperToolsScanRequest, ProviderScanRequest, ScanErrorCode, ScanFailure, ScanRequest,
+    ScanSessionId, ScanSnapshot, ScanStatus,
 };
 use dev_storage_platform::MacOsAdapter;
 use std::sync::Arc;
@@ -23,18 +23,14 @@ async fn scan_job<T: Send + 'static>(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DeveloperToolsEnvelope {
-    request: DeveloperToolsScanRequest,
+struct ProviderEnvelope<T> {
+    request: T,
 }
 
-#[tauri::command]
-pub async fn start_developer_tools_scan<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Arc<ApplicationService<MacOsAdapter>>>,
-    invocation: tauri::ipc::Request<'_>,
-) -> Result<ScanSnapshot, ScanFailure> {
+fn decode_provider_request<T: serde::de::DeserializeOwned>(
+    invocation: &tauri::ipc::Request<'_>,
+) -> Result<T, ScanFailure> {
     use serde::Deserialize;
-    crate::workspaces::ensure_main(&webview).map_err(|_| unavailable())?;
     let invalid = ScanFailure {
         code: ScanErrorCode::InvalidRequest,
     };
@@ -47,9 +43,33 @@ pub async fn start_developer_tools_scan<R: Runtime>(
     {
         return Err(invalid);
     }
-    let envelope = DeveloperToolsEnvelope::deserialize(body).map_err(|_| invalid)?;
+    Ok(ProviderEnvelope::<T>::deserialize(body)
+        .map_err(|_| invalid)?
+        .request)
+}
+
+#[tauri::command]
+pub async fn start_developer_tools_scan<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Arc<ApplicationService<MacOsAdapter>>>,
+    invocation: tauri::ipc::Request<'_>,
+) -> Result<ScanSnapshot, ScanFailure> {
+    crate::workspaces::ensure_main(&webview).map_err(|_| unavailable())?;
+    let request = decode_provider_request::<DeveloperToolsScanRequest>(&invocation)?;
     let service = state.inner().clone();
-    scan_job(move || service.start_developer_tools_scan(envelope.request)).await
+    scan_job(move || service.start_developer_tools_scan(request)).await
+}
+
+#[tauri::command]
+pub async fn start_provider_scan<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Arc<ApplicationService<MacOsAdapter>>>,
+    invocation: tauri::ipc::Request<'_>,
+) -> Result<ScanSnapshot, ScanFailure> {
+    crate::workspaces::ensure_main(&webview).map_err(|_| unavailable())?;
+    let request = decode_provider_request::<ProviderScanRequest>(&invocation)?;
+    let service = state.inner().clone();
+    scan_job(move || service.start_provider_scan(request)).await
 }
 
 #[tauri::command]
@@ -97,6 +117,10 @@ pub async fn cancel_workspace_scan<R: Runtime>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) mod scoped_provider {
+        include!("scans/tests/scoped_provider.rs");
+    }
+
     use crate::workspaces::tests::invoke;
     use dev_storage_application::{ApplicationService, ScanRunner};
     use dev_storage_core::{scanner::*, workspaces::*};
