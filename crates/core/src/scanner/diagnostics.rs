@@ -114,6 +114,10 @@ impl ScanDiagnostics {
         }
     }
 
+    pub(super) fn into_groups(self) -> Vec<RootDiagnostic> {
+        self.groups
+    }
+
     pub fn snapshot(&self) -> Vec<RootDiagnostic> {
         self.groups.clone()
     }

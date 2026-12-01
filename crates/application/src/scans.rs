@@ -284,6 +284,10 @@ fn incomplete(snapshot: &mut ScanSnapshot, cancelled: bool) {
     }
     partial_metrics(&mut snapshot.metrics);
     if let Some(tools) = &mut snapshot.developer_tools {
+        if snapshot.metrics.allocation_measured_files.0 == 0 {
+            snapshot.metrics.allocated_coverage = Coverage::Unavailable;
+            snapshot.metrics.observed_allocated_bytes = None;
+        }
         tools.mark_incomplete();
     }
     for row in &mut snapshot.workspaces {

@@ -888,6 +888,56 @@ impl ScanLimits {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scan_provider_accounting_initialization_failure_preserves_discovery_diagnostics() {
+        use crate::scanner::tests::{identity, Filesystem};
+        use crate::scanner::{scan_roots_with_diagnostics, ScanControl, ScanDiagnostics};
+        let mode = ScanMode::Quick;
+        // This cannot represent a Vec allocation in bytes. try_reserve_exact
+        // reports capacity overflow before asking the system allocator for memory.
+        let limits = ScanLimits {
+            identity_slots: usize::MAX,
+            ..ScanLimits::for_mode(mode)
+        };
+        let mut diagnostics = ScanDiagnostics::new(limits).unwrap();
+        let denied = Some(ScanRootKey::Provider(ProviderRootId::YarnModernGlobal));
+        diagnostics
+            .record(
+                denied,
+                ScanDiagnosticCode::EntryDenied,
+                DiagnosticSeverity::Warning,
+            )
+            .unwrap();
+        let expected = diagnostics.snapshot();
+        let id = ProviderRootId::NpmCacache;
+        let fixed = identity(1);
+        let npm = ProviderRootProof::new(
+            id,
+            fixed,
+            vec![fixed; id.specification().components.len()],
+            vec![("index-v5".into(), fixed)],
+        )
+        .unwrap();
+        let fs = Filesystem::default();
+        let report = scan_roots_with_diagnostics(
+            vec![ScanRoot::Provider(npm)],
+            limits,
+            &fs,
+            &ScanControl::new(mode),
+            3,
+            diagnostics,
+            &mut |_| panic!("traversal started"),
+        );
+        assert_eq!(report.state, ScanState::Error);
+        assert_eq!(
+            report.failure.unwrap().code,
+            ScanErrorCode::ResourceUnavailable
+        );
+        assert_eq!(report.progress.entry_attempts.0, 3);
+        assert_eq!(report.progress.diagnostics, expected);
+        assert!(fs.counters.lock().unwrap().events.is_empty());
+    }
+
     // Catches rounding, numeric IPC, noncanonical forms and overflow acceptance.
     #[test]
     fn scan_contract_quantities_are_lossless_canonical_strings() {

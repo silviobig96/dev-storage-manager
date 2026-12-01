@@ -13,6 +13,7 @@ enum FixtureFinish {
     Normal,
     Panic,
     OverBudget,
+    EmptyRoot,
 }
 
 impl DeveloperToolsScanRunner for Fixture {
@@ -25,23 +26,32 @@ impl DeveloperToolsScanRunner for Fixture {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut rows = DeveloperToolsResult::pending();
         let spec = &catalog()[0];
+        let mut progress = progress(&[]);
+        if matches!(self.finish, FixtureFinish::EmptyRoot) {
+            progress.metrics = ScanMetrics {
+                unique_files: DecimalQuantity(0),
+                observed_logical_bytes: DecimalQuantity(0),
+                observed_allocated_bytes: Some(DecimalQuantity(0)),
+                allocation_measured_files: DecimalQuantity(0),
+                ..metrics()
+            };
+        }
         rows.update(validate_provider_observation(&ProviderObservation {
             root_id: spec.root_id,
             outcome: ProviderOutcome::Measured,
             evidence: Some(spec.evidence),
-            metrics: Some(metrics()),
+            metrics: Some(progress.metrics.clone()),
             coverage: Coverage::CompleteWithinPolicy,
             proposed_protection: SafetyLevel::Protected,
             covered_by_root_ids: vec![],
         }));
-        publish(progress(&[]), rows.clone());
+        publish(progress.clone(), rows.clone());
         self.entered.send(()).unwrap();
         self.release
             .lock()
             .unwrap()
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
-        let mut progress = progress(&[]);
         match self.finish {
             FixtureFinish::Normal if control.checkpoint().is_ok() => {
                 for spec in &catalog()[1..] {
@@ -56,7 +66,7 @@ impl DeveloperToolsScanRunner for Fixture {
                     }));
                 }
             }
-            FixtureFinish::Normal => (),
+            FixtureFinish::Normal | FixtureFinish::EmptyRoot => (),
             FixtureFinish::Panic => panic!("fixture worker panic"),
             FixtureFinish::OverBudget => {
                 progress.diagnostics = vec![
@@ -242,12 +252,49 @@ fn scan_provider_cancel_retains_gate_and_bounds_json() {
             Coverage::Partial
         );
         match finish {
-            FixtureFinish::Normal => assert_eq!(done.state, ScanState::Cancelled),
+            FixtureFinish::Normal | FixtureFinish::EmptyRoot => {
+                assert_eq!(done.state, ScanState::Cancelled)
+            }
             FixtureFinish::Panic => assert_eq!(done.state, ScanState::Error),
             FixtureFinish::OverBudget => {
                 assert_eq!(done.stop_reason, Some(StopReason::ResultLimit))
             }
         }
         assert!(service.reserve_workspace_change().is_ok());
+    }
+}
+
+#[test]
+fn scan_provider_cancelling_empty_measured_root_keeps_allocation_unavailable() {
+    let (service, _, entered, release) = fixture(FixtureFinish::EmptyRoot);
+    let start = service
+        .start_developer_tools_scan(tools_request(&request(&service, vec![], 1)))
+        .unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let measured = service.scan_session(&start.session_id).unwrap();
+    assert_eq!(
+        measured.metrics.observed_allocated_bytes,
+        Some(DecimalQuantity(0))
+    );
+    assert_eq!(
+        measured.metrics.allocated_coverage,
+        Coverage::CompleteWithinPolicy
+    );
+
+    let cancelling = service.cancel_scan(&start.session_id).unwrap();
+    assert_eq!(cancelling.state, ScanState::Cancelling);
+    assert!(cancelling.worker_active);
+    release.send(()).unwrap();
+    let cancelled = wait_scan(&service);
+    assert_eq!(cancelled.state, ScanState::Cancelled);
+    assert!(!cancelled.worker_active);
+    for snapshot in [cancelling, cancelled] {
+        assert_eq!(snapshot.metrics.observed_logical_bytes.0, 0);
+        assert_eq!(snapshot.metrics.logical_coverage, Coverage::Partial);
+        assert_eq!(snapshot.metrics.allocated_coverage, Coverage::Unavailable);
+        assert_eq!(snapshot.metrics.observed_allocated_bytes, None);
+        let row = &snapshot.developer_tools.as_ref().unwrap().variants()[0];
+        assert_eq!(row.outcome(), ProviderOutcome::Measured);
+        assert_eq!(row.metrics(), Some(&snapshot.metrics));
     }
 }

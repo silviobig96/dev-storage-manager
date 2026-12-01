@@ -187,6 +187,7 @@ pub(super) fn scan_with_limits(
                 code: ScanErrorCode::ScopeTooLarge,
             },
             0,
+            Vec::new(),
         )
     } else {
         let roots = roots
@@ -237,7 +238,7 @@ pub(super) fn scan_roots_with_limits(
 ) -> RootScanReport {
     let diagnostics = match ScanDiagnostics::new(limits) {
         Ok(groups) => groups,
-        Err(failure) => return failed_report(failure, discovery_attempts),
+        Err(failure) => return failed_report(failure, discovery_attempts, Vec::new()),
     };
     scan_roots_with_diagnostics(
         roots,
@@ -266,6 +267,7 @@ pub fn scan_roots_with_diagnostics(
                 code: ScanErrorCode::ScopeTooLarge,
             },
             discovery_attempts,
+            diagnostics.into_groups(),
         );
     }
     roots.sort_by_key(ScanRoot::key);
@@ -282,12 +284,19 @@ pub fn scan_roots_with_diagnostics(
         None
     };
     if let Some(code) = invalid {
-        return failed_report(ScanFailure { code }, discovery_attempts);
+        return failed_report(
+            ScanFailure { code },
+            discovery_attempts,
+            diagnostics.into_groups(),
+        );
     }
-    let mut engine = match Engine::new(roots, limits, discovery_attempts, diagnostics) {
-        Ok(engine) => engine,
-        Err(failure) => return failed_report(failure, discovery_attempts),
+    let accounting = match ScanAccounting::new(limits) {
+        Ok(accounting) => accounting,
+        Err(failure) => {
+            return failed_report(failure, discovery_attempts, diagnostics.into_groups())
+        }
     };
+    let mut engine = Engine::new(roots, limits, discovery_attempts, diagnostics, accounting);
     let outcome = catch_unwind(AssertUnwindSafe(|| engine.run(fs, control, publish)));
     let failure = match outcome {
         Ok(Ok(())) => None,
@@ -340,7 +349,11 @@ pub fn scan_roots_with_diagnostics(
         failure,
     }
 }
-fn failed_report(failure: ScanFailure, attempts: u64) -> RootScanReport {
+fn failed_report(
+    failure: ScanFailure,
+    attempts: u64,
+    diagnostics: Vec<RootDiagnostic>,
+) -> RootScanReport {
     let metrics = ScanMetrics {
         observed_logical_bytes: DecimalQuantity(0),
         observed_allocated_bytes: None,
@@ -360,7 +373,7 @@ fn failed_report(failure: ScanFailure, attempts: u64) -> RootScanReport {
             roots: Vec::new(),
             metrics,
             coverage: Coverage::Unavailable,
-            diagnostics: Vec::new(),
+            diagnostics,
             entry_attempts: DecimalQuantity(attempts),
         },
         state: ScanState::Error,
@@ -395,12 +408,13 @@ impl Engine {
         limits: ScanLimits,
         attempts: u64,
         diagnostics: ScanDiagnostics,
-    ) -> Result<Self, ScanFailure> {
-        Ok(Self {
+        accounting: ScanAccounting,
+    ) -> Self {
+        Self {
             states: vec![WorkspaceScanState::Pending; roots.len()],
             measured: vec![false; roots.len()],
             roots,
-            accounting: ScanAccounting::new(limits)?,
+            accounting,
             diagnostics,
             limits,
             attempts,
@@ -408,7 +422,7 @@ impl Engine {
             revalidation_cutoff: false,
             last_publish: Duration::ZERO,
             current_root: 0,
-        })
+        }
     }
     fn progress(&self) -> RootScanProgress {
         let aggregate = self.accounting.snapshot();
